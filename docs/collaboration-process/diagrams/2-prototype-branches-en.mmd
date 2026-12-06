@@ -1,0 +1,14 @@
+flowchart TB
+  subgraph W["Your work"]
+    direction LR
+    D0["develop<br/>(latest)"] -->|"1 · branch"| F["your branch<br/>feature/…"] -->|"2 · PR + merge"| D1["develop"]
+  end
+  subgraph L["Publish"]
+    direction LR
+    D2["develop"] -->|"3 · publish PR + merge"| M["main<br/>(live prototype)"] -->|"4 · deploys automatically"| V[("Prototype sites<br/>updated")]
+  end
+  W --> L
+  classDef site fill:#FFF6E5,stroke:#C98A1B,color:#3A2A08
+  classDef mine fill:#E9F7EF,stroke:#2E8B57,color:#14361F
+  class V site
+  class F mine

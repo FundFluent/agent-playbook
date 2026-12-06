@@ -1,0 +1,15 @@
+{
+  "description": "A design sandbox on invented data, where product managers and designers work with AI agents.",
+  "skills": ["start-work", "status", "update-branch", "open-pr", "publish", "write-spec", "report-issue"],
+  "files": [
+    { "from": "hooks/agent-playbook-guard.mjs", "to": ".claude/hooks/agent-playbook-guard.mjs" }
+  ],
+  "blocks": [
+    { "file": "AGENTS.md", "block": "profiles/prototype/AGENTS.block.md", "newFileTail": "profiles/prototype/project-details.md" },
+    { "file": "CLAUDE.md", "block": "profiles/CLAUDE.block.md" }
+  ],
+  "createIfMissing": [
+    { "from": "profiles/prototype/pull_request_template.md", "to": ".github/pull_request_template.md" }
+  ],
+  "claudeHook": true
+}

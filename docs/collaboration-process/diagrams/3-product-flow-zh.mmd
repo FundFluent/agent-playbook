@@ -1,0 +1,12 @@
+flowchart TB
+  subgraph R1["開發與測試"]
+    direction LR
+    T1["To Do<br/>票進來"] --> T2["Doing<br/>從正式產品的<br/>develop 開發"] --> S1[("Staging<br/>自動部署")] --> T3["Ready for QA<br/>開發團隊<br/>測完了"]
+  end
+  subgraph R2["上線"]
+    direction LR
+    T4["QA Done<br/>確認過，<br/>等上線"] --> P1[("Production<br/>從 main 上線")] --> T5["Released"]
+  end
+  R1 --> R2
+  classDef site fill:#FFF6E5,stroke:#C98A1B,color:#3A2A08
+  class S1,P1 site

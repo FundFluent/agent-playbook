@@ -1,0 +1,12 @@
+flowchart TB
+  subgraph R1["开发与测试"]
+    direction LR
+    T1["To Do<br/>工单进来"] --> T2["Doing<br/>从正式产品的<br/>develop 开发"] --> S1[("Staging<br/>自动部署")] --> T3["Ready for QA<br/>开发团队<br/>测试完成"]
+  end
+  subgraph R2["上线"]
+    direction LR
+    T4["QA Done<br/>验收完成，<br/>等待上线"] --> P1[("Production<br/>从 main 上线")] --> T5["Released"]
+  end
+  R1 --> R2
+  classDef site fill:#FFF6E5,stroke:#C98A1B,color:#3A2A08
+  class S1,P1 site

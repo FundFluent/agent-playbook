@@ -1,0 +1,12 @@
+flowchart TB
+  subgraph R1["Build and test"]
+    direction LR
+    T1["To Do<br/>ticket arrives"] --> T2["Doing<br/>built from the<br/>product's develop"] --> S1[("Staging<br/>auto-deploys")] --> T3["Ready for QA<br/>tested by the<br/>engineering team"]
+  end
+  subgraph R2["Release"]
+    direction LR
+    T4["QA Done<br/>checked, waiting<br/>for release"] --> P1[("Production<br/>release from main")] --> T5["Released"]
+  end
+  R1 --> R2
+  classDef site fill:#FFF6E5,stroke:#C98A1B,color:#3A2A08
+  class S1,P1 site

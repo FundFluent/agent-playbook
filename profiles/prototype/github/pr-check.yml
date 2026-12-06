@@ -1,0 +1,35 @@
+# Copy to .github/workflows/agent-playbook-check.yml in the prototype repository.
+#
+# Runs on pull requests into develop. It compares the agent-playbook files with the version recorded in
+# .agent-playbook.lock and fails when one was changed or removed. It takes well under a minute.
+#
+# Actions minutes: if you add the project's own checks, keep them light. A full build on every pull
+# request can use up a free plan's monthly minutes.
+name: Pull request checks
+
+on:
+  pull_request:
+    branches: [develop]
+
+permissions:
+  contents: read
+
+jobs:
+  agent-playbook:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check the agent-playbook files
+        run: npx --yes "github:FundFluent/agent-playbook#v$(awk '$1 == "version" { print $2 }' .agent-playbook.lock)" check
+
+  # Optional: the project's own checks. Fill in the steps, then uncomment.
+  # project:
+  #   runs-on: ubuntu-latest
+  #   timeout-minutes: 10
+  #   steps:
+  #     - uses: actions/checkout@v4
+  #     - run: echo "install and run the project's checks here"

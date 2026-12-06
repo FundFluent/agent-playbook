@@ -1,0 +1,31 @@
+# A job to add to the workflow that deploys main (copy it under `jobs:`), then add `needs: guard` to the
+# deploy job. The guard fails the run when a commit since the last successful deploy reached main without
+# a merged pull request into main, so a direct push is not deployed.
+#
+# The job runs on every event, so `needs: guard` never skips the deploy job; its steps run only for main.
+# Other refs, such as a preview build started by hand, pass straight through.
+#
+# If the first run fails on commits from before the guard existed, change the last line once to
+# `... deploy-guard --since <sha of the last good deploy>`, then change it back.
+
+  guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    steps:
+      - if: github.ref == 'refs/heads/main'
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - if: github.ref == 'refs/heads/main'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - if: github.ref == 'refs/heads/main'
+        name: Check that every commit since the last deploy came from a merged pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: npx --yes "github:FundFluent/agent-playbook#v$(awk '$1 == "version" { print $2 }' .agent-playbook.lock)" deploy-guard

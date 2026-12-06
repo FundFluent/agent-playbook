@@ -1,0 +1,7 @@
+# Names that must never appear on the published guide, one per line, matched without regard to case.
+# Copy this file to .forbidden-words (git ignores it) and replace the examples with the real names:
+# the product, the company, the people on the team, and its customers.
+# verify_live.py checks generic words such as "client" and "PM" on its own.
+example-product
+example-company
+example-person

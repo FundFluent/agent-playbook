@@ -1,0 +1,17 @@
+flowchart TB
+  subgraph C["① You, with your AI agent · prototype repo"]
+    direction LR
+    A["Design or change<br/>screens"] --> B["Pull request<br/>into develop"]
+    B --> R["Publish PR<br/>develop → main"]
+    R --> P[("Prototype sites<br/>dummy data")]
+    B --> S["Spec +<br/>ticket"]
+  end
+  subgraph T["② Engineering team · product repos"]
+    direction LR
+    D["Build from<br/>develop"] --> E[("Staging<br/>full test")]
+    E --> F["Release to main<br/>on a planned date"]
+    F --> G[("Production<br/>live for users")]
+  end
+  C -->|"ticket with the spec"| T
+  classDef site fill:#FFF6E5,stroke:#C98A1B,color:#3A2A08
+  class P,E,G site

@@ -1,0 +1,9 @@
+{
+  "description": "The live product, built by the engineering team from tickets and prototype pull requests.",
+  "skills": ["port-from-prototype", "mirror-to-prototype"],
+  "blocks": [
+    { "file": "AGENTS.md", "block": "profiles/product/AGENTS.block.md", "newFileTail": "profiles/product/project-details.md" },
+    { "file": "CLAUDE.md", "block": "profiles/CLAUDE.block.md" }
+  ],
+  "claudeHook": false
+}

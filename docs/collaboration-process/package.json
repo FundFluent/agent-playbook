@@ -1,0 +1,8 @@
+{
+  "name": "collaboration-process",
+  "private": true,
+  "description": "Screenshot tools for the collaboration guide. redact.cjs and annotate.cjs need sharp: run npm install here first.",
+  "dependencies": {
+    "sharp": "^0.34.4"
+  }
+}

@@ -1,0 +1,17 @@
+flowchart TB
+  subgraph C["① 你，搭配 AI agent · prototype repo"]
+    direction LR
+    A["設計或<br/>修改畫面"] --> B["開 PR<br/>合併進 develop"]
+    B --> R["發佈 PR<br/>develop → main"]
+    R --> P[("Prototype 網站<br/>假資料")]
+    B --> S["規格＋<br/>開票"]
+  end
+  subgraph T["② 開發團隊 · 正式產品"]
+    direction LR
+    D["從 develop<br/>開發"] --> E[("Staging<br/>完整測試")]
+    E --> F["排定日期<br/>合併進 main"]
+    F --> G[("Production<br/>使用者正式使用")]
+  end
+  C -->|"附上規格的票"| T
+  classDef site fill:#FFF6E5,stroke:#C98A1B,color:#3A2A08
+  class P,E,G site

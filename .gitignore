@@ -1,0 +1,7 @@
+node_modules/
+.DS_Store
+__pycache__/
+
+# Local-only files of the doc kit: the real names to scan for, and the page links.
+docs/collaboration-process/.forbidden-words
+docs/collaboration-process/pages.local.md

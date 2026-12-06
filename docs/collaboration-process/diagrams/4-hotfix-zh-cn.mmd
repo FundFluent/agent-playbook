@@ -1,0 +1,16 @@
+flowchart TB
+  subgraph L["正式产品 · 开发团队"]
+    direction LR
+    U["紧急问题<br/>你通知<br/>开发团队"] --> H["在正式产品<br/>修复"] --> H2[("先 Staging<br/>再 Production")]
+  end
+  subgraph Q["Prototype · 同步保持最新"]
+    direction LR
+    Y["开发团队把同样的<br/>改动同步到<br/>prototype develop"] --> N["下一次发布<br/>develop → main"] --> Z["开始新工作前<br/>先拉取最新的<br/>develop"]
+  end
+  L --> Q
+  classDef urgent fill:#FDECEC,stroke:#C0392B,color:#3B0F0B
+  classDef mine fill:#E9F7EF,stroke:#2E8B57,color:#14361F
+  classDef site fill:#FFF6E5,stroke:#C98A1B,color:#3A2A08
+  class U urgent
+  class Z mine
+  class H2 site

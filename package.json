@@ -1,0 +1,24 @@
+{
+  "name": "agent-playbook",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Shared rules, procedures and guards for AI coding agents in prototype and product repositories.",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "agent-playbook": "bin/agent-playbook.mjs"
+  },
+  "files": [
+    "bin/",
+    "lib/",
+    "hooks/",
+    "profiles/",
+    "skills/"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "node --test"
+  }
+}

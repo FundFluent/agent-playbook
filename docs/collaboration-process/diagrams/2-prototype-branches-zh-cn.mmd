@@ -1,0 +1,14 @@
+flowchart TB
+  subgraph W["你的工作"]
+    direction LR
+    D0["develop<br/>（最新）"] -->|"1 · 开分支"| F["你的分支<br/>feature/…"] -->|"2 · PR＋合并"| D1["develop"]
+  end
+  subgraph L["发布"]
+    direction LR
+    D2["develop"] -->|"3 · 发布 PR＋合并"| M["main<br/>网站显示的版本"] -->|"4 · 自动部署"| V[("Prototype 网站<br/>更新完成")]
+  end
+  W --> L
+  classDef site fill:#FFF6E5,stroke:#C98A1B,color:#3A2A08
+  classDef mine fill:#E9F7EF,stroke:#2E8B57,color:#14361F
+  class V site
+  class F mine

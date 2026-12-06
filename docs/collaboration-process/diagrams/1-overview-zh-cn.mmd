@@ -1,0 +1,17 @@
+flowchart TB
+  subgraph C["① 你，搭配 AI agent · prototype 仓库"]
+    direction LR
+    A["设计或<br/>修改页面"] --> B["开 PR<br/>合并进 develop"]
+    B --> R["发布 PR<br/>develop → main"]
+    R --> P[("Prototype 网站<br/>模拟数据")]
+    B --> S["需求说明＋<br/>建工单"]
+  end
+  subgraph T["② 开发团队 · 正式产品"]
+    direction LR
+    D["从 develop<br/>开发"] --> E[("Staging<br/>完整测试")]
+    E --> F["约定日期<br/>合并进 main"]
+    F --> G[("Production<br/>用户正式使用")]
+  end
+  C -->|"附上需求说明的工单"| T
+  classDef site fill:#FFF6E5,stroke:#C98A1B,color:#3A2A08
+  class P,E,G site

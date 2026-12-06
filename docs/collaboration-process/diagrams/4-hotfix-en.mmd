@@ -1,0 +1,16 @@
+flowchart TB
+  subgraph L["Live product · engineering team"]
+    direction LR
+    U["Urgent issue<br/>(you tell the<br/>engineering team)"] --> H["Fix in the<br/>product"] --> H2[("Staging, then<br/>production")]
+  end
+  subgraph Q["Prototype · kept in step"]
+    direction LR
+    Y["Engineering team<br/>copies the change<br/>into prototype<br/>develop"] --> N["Next publish<br/>develop → main"] --> Z["You pull the<br/>latest develop<br/>before new work"]
+  end
+  L --> Q
+  classDef urgent fill:#FDECEC,stroke:#C0392B,color:#3B0F0B
+  classDef mine fill:#E9F7EF,stroke:#2E8B57,color:#14361F
+  classDef site fill:#FFF6E5,stroke:#C98A1B,color:#3A2A08
+  class U urgent
+  class Z mine
+  class H2 site
