@@ -32,14 +32,14 @@ description: Commit the user's prototype changes, push the branch and open a pul
    ```bash
    git push -u origin HEAD
    ```
-7. Open the pull request into `develop`. With the Write tool, write the description to a file outside the repository, for example `pr-body.md` in the system's temporary folder (`/tmp` on macOS and Linux; on Windows, the folder that `$env:TEMP` names). Follow the repository's template (`.github/pull_request_template.md`) if there is one: what changed, and each screen with its file path. Keep the title free of quotes and backticks.
+7. If `gh pr view` shows that this branch already has an open pull request, the push in step 6 updated it: skip to step 8. Otherwise open the pull request into `develop`. With the Write tool, write the description to a file outside the repository, for example `pr-body.md` in the system's temporary folder (`/tmp` on macOS and Linux; on Windows, the folder that `$env:TEMP` names). Follow the repository's template (`.github/pull_request_template.md`) if there is one: what changed, and each screen with its file path. Keep the title free of quotes and backticks.
    ```bash
    gh pr create --base develop --title "<what changed>" --body-file <path to the file>
    ```
    If `gh` is not available, give the user the compare link instead: `https://github.com/<owner>/<repo>/compare/develop...feature/<name>`.
-8. `gh` cannot attach images. Tell the user to open the pull request on github.com and drag the before and after screenshots into the description. Never say the screenshots were added.
+8. `gh` cannot attach images. Tell the user to open the pull request on github.com and drag the before and after screenshots into the description (the preview procedure takes them). Never say the screenshots were added.
 9. Give the user the link and the checklist to go through before merging:
-   - it works in the local preview;
+   - it works in the local preview (the preview procedure);
    - the pull request contains only this change;
    - the screenshots are in.
    Merge only when the user asks, with `gh pr merge --merge`.

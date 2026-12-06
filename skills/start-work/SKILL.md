@@ -30,5 +30,5 @@ description: Start a new piece of work in the prototype on a fresh feature branc
    ```bash
    git switch -c feature/<name>
    ```
-6. Remind the user to take "before" screenshots of the screens they will change; the pull request needs them. If you can drive a browser, offer to take them.
+6. Remind the user that the pull request needs "before" and "after" screenshots of the screens they change. Offer to take the "before" ones now, before anything changes (the preview procedure).
 7. Tell the user in plain words: the branch name, that it starts from the latest `develop`, and what comes next.

@@ -9,6 +9,7 @@ This repository is a **prototype**: a design sandbox that runs on invented data.
 1. Run `git status` and `git fetch origin`, then tell the user in plain words which branch they are on, whether there are uncommitted changes, and whether `develop` has new changes they don't have yet.
 2. If the current branch is `develop` or `main`, do not edit files. Start a branch first (the start-work procedure).
 3. Read the **Project details** section of this file.
+4. In Claude Code, also run `node --version`. If it fails, tell the user that the guard is not running, and follow check-setup.
 
 ## Procedures
 
@@ -16,10 +17,13 @@ Each procedure is a file of numbered steps. When the user's request matches one,
 
 | When the user wants to | Follow |
 |---|---|
+| check that this computer is set up, or fix a missing tool | `.claude/skills/check-setup/SKILL.md` |
 | start a new piece of work | `.claude/skills/start-work/SKILL.md` |
 | know where they are or what to do next | `.claude/skills/status/SKILL.md` |
 | update their branch with the latest `develop`, or fix merge conflicts | `.claude/skills/update-branch/SKILL.md` |
+| see the prototype running on this computer, or take screenshots | `.claude/skills/preview/SKILL.md` |
 | commit, push and open a pull request into `develop` | `.claude/skills/open-pr/SKILL.md` |
+| respond to review comments on a pull request | `.claude/skills/address-review/SKILL.md` |
 | publish the prototype site | `.claude/skills/publish/SKILL.md` |
 | write a spec and open a ticket for the engineering team | `.claude/skills/write-spec/SKILL.md` |
 | report a problem in the live product | `.claude/skills/report-issue/SKILL.md` |

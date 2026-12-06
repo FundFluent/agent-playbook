@@ -11,7 +11,7 @@ import { hasGuard } from '../lib/settings.mjs';
 import { sha256, VERSION } from '../lib/util.mjs';
 import { escapeRegExp, install, read, ROOT, snapshot, tempDir, write } from './helpers.mjs';
 
-const PROTOTYPE_SKILLS = ['start-work', 'status', 'update-branch', 'open-pr', 'publish', 'write-spec', 'report-issue'];
+const PROTOTYPE_SKILLS = ['check-setup', 'start-work', 'status', 'update-branch', 'preview', 'open-pr', 'address-review', 'publish', 'write-spec', 'report-issue'];
 const changes = (plan) => plan.actions.filter((action) => action.kind !== 'unchanged');
 
 function setLockedHash(dir, file, content) {
@@ -270,6 +270,15 @@ test('nothing the playbook installs or documents uses an em dash', () => {
     }
   };
   for (const dir of ['skills', 'profiles', 'hooks', 'lib', 'bin']) walk(path.join(ROOT, dir));
-  files.push(path.join(ROOT, 'README.md'));
+  files.push(path.join(ROOT, 'README.md'), path.join(ROOT, 'SETUP.md'));
   for (const file of files) assert.ok(!readFileSync(file, 'utf8').includes('—'), path.relative(ROOT, file));
+});
+
+test('each profile lists exactly the procedures it installs in its AGENTS.md block', () => {
+  for (const profile of ['prototype', 'product']) {
+    const { skills } = JSON.parse(readFileSync(path.join(ROOT, 'profiles', profile, 'profile.json'), 'utf8'));
+    const block = readFileSync(path.join(ROOT, 'profiles', profile, 'AGENTS.block.md'), 'utf8');
+    const listed = [...block.matchAll(/`\.claude\/skills\/([a-z-]+)\/SKILL\.md`/g)].map((match) => match[1]);
+    assert.deepEqual([...listed].sort(), [...skills].sort(), profile);
+  }
 });

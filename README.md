@@ -4,9 +4,15 @@ Rules, procedures and guards for AI coding agents, installed into a repository w
 
 It is built for two kinds of repository: a **prototype**, where product managers and designers change screens with AI agents on invented data, and the **product**, where the engineering team builds the live version from their tickets. The goal is that people who are not engineers can work alongside the engineering team without losing work or skipping review.
 
+Setting up a computer to work in a prototype? Paste this to your AI agent, with the prototype's address filled in:
+
+```text
+Follow https://github.com/FundFluent/agent-playbook/blob/main/SETUP.md to set up this computer for <the prototype's GitHub address>.
+```
+
 It installs:
 
-- **Procedures**, as Claude Code skills under `.claude/skills/`: numbered steps for starting work, opening a pull request, publishing and handing over to engineering.
+- **Procedures**, as Claude Code skills under `.claude/skills/`: numbered steps for starting work, previewing, opening a pull request, answering review comments, publishing and handing over to engineering.
 - **A rules block** in `AGENTS.md` and `CLAUDE.md`, between `<!-- agent-playbook:begin -->` and `<!-- agent-playbook:end -->`. Codex, Cursor and other agents read `AGENTS.md`; Claude Code reads it through an `@AGENTS.md` import in `CLAUDE.md`.
 - **A guard** (prototype only): a Claude Code hook that blocks force-pushes, pushes and commits to `main` or `develop`, commands that discard uncommitted work, and edits to workflow and playbook files.
 - **`.agent-playbook.lock`**, which records the version and a hash of every installed file and block. Upgrades use it so they never overwrite a local edit by surprise, and the check uses it to spot changes.
@@ -15,7 +21,7 @@ It installs:
 
 | Profile | For | Procedures | Guard |
 |---|---|---|---|
-| `prototype` | the design sandbox | start-work, status, update-branch, open-pr, publish, write-spec, report-issue | yes |
+| `prototype` | the design sandbox | check-setup, start-work, status, update-branch, preview, open-pr, address-review, publish, write-spec, report-issue | yes |
 | `product` | the live product | port-from-prototype, mirror-to-prototype | no |
 
 ## Install
@@ -23,7 +29,7 @@ It installs:
 Run it from the root of the repository. It needs Node 18 or later and has no dependencies.
 
 ```bash
-npx --yes github:FundFluent/agent-playbook#v1.0.0 install prototype
+npx --yes github:FundFluent/agent-playbook#v1.1.0 install prototype
 ```
 
 From a clone of this repository:
@@ -63,7 +69,7 @@ Run install again with the new version tag. Files and blocks unchanged since the
 ## Check
 
 ```bash
-npx --yes github:FundFluent/agent-playbook#v1.0.0 check
+npx --yes github:FundFluent/agent-playbook#v1.1.0 check
 ```
 
 It compares every installed file and block with the version recorded in `.agent-playbook.lock`, and checks that the guard is still registered. It exits with 1 when something was changed or is missing. The comparison is against the playbook itself, so editing the lock does not hide an edited file. Run it from the version the lock names.
@@ -112,6 +118,8 @@ The first time Claude Code opens the repository, it asks whether to trust the fo
 
 The guard is a Claude Code hook. Codex, Cursor and other agents get the rules in `AGENTS.md` and the GitHub checks, not the guard.
 
+[SETUP.md](SETUP.md) walks an agent through installing these on a new computer. Inside the repository, the check-setup procedure checks them, along with the GitHub sign-in, write access and whether the guard runs.
+
 ## GitHub workflows
 
 Two templates in [`profiles/prototype/github/`](profiles/prototype/github/), added by hand:
@@ -141,6 +149,7 @@ Releases are tagged `vX.Y.Z`. Pin the tag in the install command. The check and 
 | `hooks/` | the guard |
 | `skills/` | one folder per procedure |
 | `profiles/` | what each profile installs: procedures, blocks, templates |
+| `SETUP.md` | setting up a new computer, written for an agent |
 | `docs/collaboration-process/` | scripts that build the collaboration guide in Notion |
 | `test/` | `npm test`; `.github/workflows/test.yml` runs it on Linux, macOS and Windows |
 

@@ -1,6 +1,6 @@
 {
   "description": "A design sandbox on invented data, where product managers and designers work with AI agents.",
-  "skills": ["start-work", "status", "update-branch", "open-pr", "publish", "write-spec", "report-issue"],
+  "skills": ["check-setup", "start-work", "status", "update-branch", "preview", "open-pr", "address-review", "publish", "write-spec", "report-issue"],
   "files": [
     { "from": "hooks/agent-playbook-guard.mjs", "to": ".claude/hooks/agent-playbook-guard.mjs" }
   ],

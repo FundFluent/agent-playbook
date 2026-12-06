@@ -6,7 +6,7 @@ The engineering team fills in this section, and agents read it at the start of e
 |---|---|
 | Prototype site | _address of the published prototype_ |
 | Deploy workflow | _name of the GitHub Actions workflow that publishes `main`_ |
-| Run locally | _the command that starts the prototype, and the address to open_ |
+| Run locally | _how to install the dependencies, the command that starts the prototype, the Node version it needs, and the address to open_ |
 | Demo accounts | _which accounts exist, and who hands out the password (only in private messages)_ |
 | Checks before a pull request | _commands to run, for example `pnpm lint` and `pnpm check-types`_ |
 | Invented data | _the folder where demo data lives_ |
