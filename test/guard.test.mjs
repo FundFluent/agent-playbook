@@ -326,11 +326,17 @@ describe('the product profile', () => {
     }
   });
 
+  test('asks before a pull request is merged, since a merge into main deploys production', () => {
+    expectProduct('ask', ['gh pr merge 12 --merge', 'gh -R owner/name pr merge 12', 'gh api -X PUT repos/owner/name/pulls/12/merge', 'bash -c "gh pr merge 12"']);
+    expectProduct('ask', ['gh pr merge 12 --merge'], 'PowerShell');
+    expectProduct('deny', ['gh pr merge 12 --merge && git push --force'], 'Bash');
+  });
+
   test('leaves everything else to the engineers', () => {
     expectProduct('allow', [
       'git push origin --delete feature/old', 'git push --no-verify', 'git commit --no-verify -m x',
       'git reset --hard', 'git clean -fd', 'git checkout -- src/page.txt', 'git rm -f src/page.txt', 'git branch -D feature/old',
-      'gh pr merge 12 --merge', 'gh run rerun 123', 'rm -rf .github/workflows', 'echo x > .github/workflows/deploy.yml',
+      'gh run rerun 123', 'gh workflow run deploy.yml', 'gh pr create --base develop --title x --body y', 'rm -rf .github/workflows', 'echo x > .github/workflows/deploy.yml',
     ]);
     expectProduct('allow', ['Remove-Item -Recurse -Force .github\\workflows', 'git reset --hard'], 'PowerShell');
     const edit = runHook(product, 'Edit', { file_path: path.join(product, '.github/workflows/deploy.yml'), old_string: 'a', new_string: 'b' });

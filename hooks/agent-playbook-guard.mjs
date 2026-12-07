@@ -6,7 +6,8 @@
 //
 // Claude Code passes the tool call it is about to make on stdin. The guard denies calls that could lose
 // work or skip the review flow, and asks before a pull request is merged. In a repository installed with
-// the product profile it checks git push only: no force pushes, and no pushes to main or develop.
+// the product profile it checks pushes and merges only: no force pushes, no pushes to main or develop,
+// and a question before a pull request is merged.
 //
 // It reads Bash commands, and PowerShell commands, which Claude Code runs on Windows. It reads command
 // text, so it stops accidents, not someone set on getting around it. To turn it off for one session,
@@ -103,8 +104,8 @@ function readLock(project) {
     if (kind === 'block') blocks.add(rest.join(' '));
   }
   // Engineers build the product: they edit workflows and discard work as part of the job, so there only
-  // pushes are checked. With no lock to say which profile this is, every rule applies.
-  return { owned, blocks, pushOnly: profile === 'product' };
+  // pushes and merges are checked. With no lock to say which profile this is, every rule applies.
+  return { owned, blocks, product: profile === 'product' };
 }
 
 class Context {
@@ -377,7 +378,7 @@ function globToRegExp(glob) {
  * product profile none does.
  */
 function protectedTarget(arg, dir, ctx, { removes = false } = {}) {
-  if (!arg || ctx.pushOnly) return null;
+  if (!arg || ctx.product) return null;
   const rel = relativeToProject(path.resolve(dir, fromCommandLine(arg)), ctx.project);
   if (rel === null) return null;
   const guarded = [...ctx.protectedPaths(), ...ctx.blocks];
@@ -463,14 +464,14 @@ const PRODUCT_ROUTES = {
   main: 'through release and hotfix pull requests (release, hotfix)',
 };
 
-function checkPush(args, branch, pushOnly) {
+function checkPush(args, branch, product) {
   const a = scan(args, '--repo --receive-pack --exec -o --push-option');
   const [, ...refspecs] = a.positional;
   if (a.has('-f', '--force', '--force-with-lease', '--force-if-includes') || refspecs.some((spec) => spec.startsWith('+'))) {
-    const instead = pushOnly ? 'if the branch has diverged, merge instead of rebasing' : 'if the branch has diverged, follow the update-branch procedure';
+    const instead = product ? 'if the branch has diverged, merge instead of rebasing' : 'if the branch has diverged, follow the update-branch procedure';
     return deny(`Force-pushing replaces history on GitHub, and other people's work can be lost. Push new commits instead; ${instead}.`);
   }
-  if (pushOnly) {
+  if (product) {
     // Engineers delete their own branches on GitHub. Deleting main or develop is caught below, as a push to them.
     if (a.has('--mirror', '--all', '--prune')) return deny('Pushing every branch at once also changes main and develop. Push only the branch you are working on.');
   } else {
@@ -484,7 +485,7 @@ function checkPush(args, branch, pushOnly) {
   if (refspecs.length === 0) {
     const current = branch();
     if (!PROTECTED_BRANCHES.has(current)) return null;
-    return deny(pushOnly
+    return deny(product
       ? `You are on ${current}, which changes only ${PRODUCT_ROUTES[current]}. Put these commits on a new branch and push that instead.`
       : `You are on ${current}, which changes through pull requests only. Start a feature branch (start-work) and open a pull request (open-pr).`);
   }
@@ -492,7 +493,7 @@ function checkPush(args, branch, pushOnly) {
     let destination = (spec.includes(':') ? spec.slice(spec.indexOf(':') + 1) : spec).replace(/^refs\/heads\//, '');
     if (destination === 'HEAD' || destination === '@') destination = branch();
     if (PROTECTED_BRANCHES.has(destination)) {
-      return deny(pushOnly
+      return deny(product
         ? `Pushing to ${destination} directly is not allowed: ${destination} changes only ${PRODUCT_ROUTES[destination]}.`
         : `Pushing to ${destination} directly is not allowed: ${destination} changes through pull requests only. Push a feature branch and open a pull request (open-pr).`);
     }
@@ -526,8 +527,8 @@ function checkGit(args, cwd, ctx) {
   if (!sub || !ctx.isProjectRepository(dir)) return null;
   const branch = () => ctx.currentBranch(dir);
 
-  if (sub === 'push') return checkPush(rest, branch, ctx.pushOnly);
-  if (ctx.pushOnly) return null;
+  if (sub === 'push') return checkPush(rest, branch, ctx.product);
+  if (ctx.product) return null;
   if (sub === 'commit') return checkCommit(rest, branch);
   if (sub === 'branch') {
     const a = scan(rest, '-u --set-upstream-to --contains --no-contains --merged --no-merged --points-at --format --sort');
@@ -546,12 +547,13 @@ function checkGit(args, cwd, ctx) {
 // ---------------------------------------------------------------------------------------------------
 // Other commands
 
-function checkGh(args) {
+function checkGh(args, product) {
   const a = scan(args, '-R --repo -X --method -H --header -f --field -F --raw-field -q --jq -t --template --input');
   const [group, action] = a.positional;
   const mergeReason = 'Merging a pull request changes a shared branch. Check that this is the pull request the user means to merge, and that they asked for it.';
   if (group === 'pr' && action === 'merge') return ask(mergeReason);
   if (group === 'api' && a.positional.some((p) => /\/pulls\/\d+\/merge\b/.test(p))) return ask(mergeReason);
+  if (product) return null; // engineers re-run workflows and manage the repository themselves
   if (group === 'run' && action === 'rerun') return deny('Re-running a failed workflow hides the failure. Send the link of the failed run to the engineering team instead.');
   if (group === 'workflow' && action === 'run') return deny('Starting workflows by hand is left to the engineering team.');
   if (group === 'repo' && ['delete', 'archive', 'rename', 'edit'].includes(action)) return deny('Changing the repository itself is left to the engineering team.');
@@ -611,11 +613,11 @@ function checkSimpleCommand(words, dir, ctx) {
   // In lower case: macOS and Windows find programs whatever the case, so GIT there runs git.
   const command = commandName(name).toLowerCase();
   if (command === 'git') return checkGit(args, dir, ctx);
+  if (command === 'gh') return checkGh(args, ctx.product);
   if (command === 'eval') return decideBash(args.join(' '), ctx, dir);
   const nested = nestedShell(command, args);
   if (nested) return nested.decide(nested.text, ctx, dir);
-  if (ctx.pushOnly) return null; // the rest guards gh and files, which the product profile leaves alone
-  if (command === 'gh') return checkGh(args);
+  if (ctx.product) return null; // the rest guards files, which the product profile leaves alone
   return checkFileCommand(command, args, dir, ctx) ?? checkInterpreter(command, args, ctx);
 }
 
@@ -787,13 +789,13 @@ function checkPowerShellCommand(words, dir, ctx) {
   const [name, ...args] = words;
   const command = commandName(name).toLowerCase();
   if (command === 'git') return checkGit(args, dir, ctx);
+  if (command === 'gh') return checkGh(args, ctx.product);
   if (command === 'invoke-expression' || command === 'iex') {
     return decidePowerShell(args.filter((arg) => !/^-command$/i.test(arg)).join(' '), ctx, dir);
   }
   const nested = nestedShell(command, args);
   if (nested) return nested.decide(nested.text, ctx, dir);
-  if (ctx.pushOnly) return null; // as in checkSimpleCommand
-  if (command === 'gh') return checkGh(args);
+  if (ctx.product) return null; // as in checkSimpleCommand
   if (PS_REMOVERS.has(command) || PS_WRITERS.has(command)) return checkPowerShellFile(command, args, dir, ctx);
   return checkFileCommand(command, args, dir, ctx) ?? checkInterpreter(command, args, ctx);
 }
@@ -874,7 +876,7 @@ function decideWrite(file, content, ctx) {
 }
 
 function decide(tool, input, ctx) {
-  if (ctx.pushOnly && tool !== 'Bash' && tool !== 'PowerShell') return null; // only commands can push
+  if (ctx.product && tool !== 'Bash' && tool !== 'PowerShell') return null; // only commands push or merge
   switch (tool) {
     case 'Bash':
       return decideBash(String(input.command ?? ''), ctx);

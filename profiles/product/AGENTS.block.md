@@ -36,4 +36,4 @@ Tickets move through these columns, named in the project details: To Do, Doing, 
 - Copy prototype-only files into this repository: files with the prototype's seam marker, and mock data folders. The project details list them.
 - Edit this block, `.agent-playbook.lock`, the installed procedure files or `.claude/hooks/agent-playbook-guard.mjs`. Project-specific notes go outside the markers.
 
-In Claude Code, a hook blocks force-pushes and pushes to `main` or `develop`. When it blocks a push, tell the user what it blocked and which procedure changes that branch instead, and do not look for another way around it. If the user still needs that push, they can start Claude Code again with `AGENT_PLAYBOOK_GUARD=off`; you cannot turn the hook off yourself.
+In Claude Code, a hook blocks force-pushes and pushes to `main` or `develop`, and asks the user before a pull request is merged. When it blocks a push, tell the user what it blocked and which procedure changes that branch instead, and do not look for another way around it. If the user still needs that push, they can start Claude Code again with `AGENT_PLAYBOOK_GUARD=off`; you cannot turn the hook off yourself.

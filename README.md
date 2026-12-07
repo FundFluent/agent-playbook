@@ -14,7 +14,7 @@ It installs:
 
 - **Procedures**, as Claude Code skills under `.claude/skills/`: numbered steps for each part of the workflow. In the prototype: setting up a computer, starting work, previewing, opening a pull request, publishing and handing over to engineering. In the product: picking up a ticket, porting the design, taking it to staging, releasing and fixing urgent problems.
 - **A rules block** in `AGENTS.md` and `CLAUDE.md`, between `<!-- agent-playbook:begin -->` and `<!-- agent-playbook:end -->`. Codex, Cursor and other agents read `AGENTS.md`; Claude Code reads it through an `@AGENTS.md` import in `CLAUDE.md`.
-- **A guard**: a Claude Code hook. In the prototype it blocks force-pushes, pushes and commits to `main` or `develop`, commands that discard uncommitted work, and edits to workflow and playbook files. In the product it blocks force-pushes and pushes to `main` or `develop`, and nothing else.
+- **A guard**: a Claude Code hook. In the prototype it blocks force-pushes, pushes and commits to `main` or `develop`, commands that discard uncommitted work, and edits to workflow and playbook files. In the product it blocks force-pushes and pushes to `main` or `develop`. In both it asks before a pull request is merged.
 - **`.agent-playbook.lock`**, which records the version and a hash of every installed file and block. Upgrades use it so they never overwrite a local edit by surprise, and the check uses it to spot changes.
 
 ## Profiles
@@ -22,14 +22,14 @@ It installs:
 | Profile | For | Procedures | Guard |
 |---|---|---|---|
 | `prototype` | the design sandbox | check-setup, start-work, status, update-branch, preview, open-pr, publish, write-spec, report-issue | yes |
-| `product` | the live product | pick-up-ticket, port-from-prototype, ship-to-staging, release, hotfix, mirror-to-prototype | pushes only |
+| `product` | the live product | pick-up-ticket, port-from-prototype, ship-to-staging, release, hotfix, mirror-to-prototype | pushes and merges |
 
 ## Install
 
 Run it from the root of the repository. It needs Node 18 or later and has no dependencies.
 
 ```bash
-npx --yes github:FundFluent/agent-playbook#v1.2.0 install prototype
+npx --yes github:FundFluent/agent-playbook#v1.3.0 install prototype
 ```
 
 From a clone of this repository:
@@ -69,7 +69,7 @@ Run install again with the new version tag. Files and blocks unchanged since the
 ## Check
 
 ```bash
-npx --yes github:FundFluent/agent-playbook#v1.2.0 check
+npx --yes github:FundFluent/agent-playbook#v1.3.0 check
 ```
 
 It compares every installed file and block with the version recorded in `.agent-playbook.lock`, and checks that the guard is still registered. It exits with 1 when something was changed or is missing. The comparison is against the playbook itself, so editing the lock does not hide an edited file. Run it from the version the lock names.
@@ -91,7 +91,7 @@ In the prototype it denies:
 
 It asks for confirmation before `gh pr merge`. Each denial tells the agent what to do instead, for example `git stash push -m "<what>"` rather than discarding changes.
 
-In the product, engineers edit workflows, discard work and delete their own branches as part of the job, so the guard checks `git push` only. It denies `--force`, `--force-with-lease`, a `+refspec`, `--mirror`, `--all` and `--prune`, pushes to `main` or `develop`, deleting either of them included, and a bare `git push` while on one of them. The denial names the procedure that changes the branch: ship-to-staging for `develop`, release or hotfix for `main`.
+In the product, engineers edit workflows, discard work and delete their own branches as part of the job, so the guard checks pushes and merges only. It denies `--force`, `--force-with-lease`, a `+refspec`, `--mirror`, `--all` and `--prune`, pushes to `main` or `develop`, deleting either of them included, and a bare `git push` while on one of them. The denial names the procedure that changes the branch: ship-to-staging for `develop`, release or hotfix for `main`. It also asks for confirmation before `gh pr merge`, because merging into `main` releases the product.
 
 The git rules apply to this repository and its worktrees only. On macOS and Windows, which ignore case in file names, `.CLAUDE` counts as `.claude`. If the guard itself fails, it allows the call and shows the error.
 
