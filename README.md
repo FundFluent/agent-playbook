@@ -12,24 +12,24 @@ Follow https://github.com/FundFluent/agent-playbook/blob/main/SETUP.md to set up
 
 It installs:
 
-- **Procedures**, as Claude Code skills under `.claude/skills/`: numbered steps for starting work, previewing, opening a pull request, answering review comments, publishing and handing over to engineering.
+- **Procedures**, as Claude Code skills under `.claude/skills/`: numbered steps for each part of the workflow. In the prototype: setting up a computer, starting work, previewing, opening a pull request, publishing and handing over to engineering. In the product: picking up a ticket, porting the design, taking it to staging, releasing and fixing urgent problems.
 - **A rules block** in `AGENTS.md` and `CLAUDE.md`, between `<!-- agent-playbook:begin -->` and `<!-- agent-playbook:end -->`. Codex, Cursor and other agents read `AGENTS.md`; Claude Code reads it through an `@AGENTS.md` import in `CLAUDE.md`.
-- **A guard** (prototype only): a Claude Code hook that blocks force-pushes, pushes and commits to `main` or `develop`, commands that discard uncommitted work, and edits to workflow and playbook files.
+- **A guard**: a Claude Code hook. In the prototype it blocks force-pushes, pushes and commits to `main` or `develop`, commands that discard uncommitted work, and edits to workflow and playbook files. In the product it blocks force-pushes and pushes to `main` or `develop`, and nothing else.
 - **`.agent-playbook.lock`**, which records the version and a hash of every installed file and block. Upgrades use it so they never overwrite a local edit by surprise, and the check uses it to spot changes.
 
 ## Profiles
 
 | Profile | For | Procedures | Guard |
 |---|---|---|---|
-| `prototype` | the design sandbox | check-setup, start-work, status, update-branch, preview, open-pr, address-review, publish, write-spec, report-issue | yes |
-| `product` | the live product | port-from-prototype, mirror-to-prototype | no |
+| `prototype` | the design sandbox | check-setup, start-work, status, update-branch, preview, open-pr, publish, write-spec, report-issue | yes |
+| `product` | the live product | pick-up-ticket, port-from-prototype, ship-to-staging, release, hotfix, mirror-to-prototype | pushes only |
 
 ## Install
 
 Run it from the root of the repository. It needs Node 18 or later and has no dependencies.
 
 ```bash
-npx --yes github:FundFluent/agent-playbook#v1.1.0 install prototype
+npx --yes github:FundFluent/agent-playbook#v1.2.0 install prototype
 ```
 
 From a clone of this repository:
@@ -48,9 +48,9 @@ Install refuses, and changes nothing, when it would overwrite something it did n
 | Path | What happens |
 |---|---|
 | `.claude/skills/<procedure>/SKILL.md` | written; owned by the playbook |
-| `.claude/hooks/agent-playbook-guard.mjs` | written; owned by the playbook (prototype) |
+| `.claude/hooks/agent-playbook-guard.mjs` | written; owned by the playbook |
 | `AGENTS.md`, `CLAUDE.md` | the block is added or replaced, and the rest of the file is left alone. `AGENTS.md` also gets a Project details section if it has none |
-| `.claude/settings.json` | the guard is registered as a hook; other settings are kept (prototype) |
+| `.claude/settings.json` | the guard is registered as a hook; other settings are kept |
 | `.github/pull_request_template.md` | created only if missing; yours to edit (prototype) |
 | `.agent-playbook.lock` | written |
 
@@ -69,25 +69,29 @@ Run install again with the new version tag. Files and blocks unchanged since the
 ## Check
 
 ```bash
-npx --yes github:FundFluent/agent-playbook#v1.1.0 check
+npx --yes github:FundFluent/agent-playbook#v1.2.0 check
 ```
 
 It compares every installed file and block with the version recorded in `.agent-playbook.lock`, and checks that the guard is still registered. It exits with 1 when something was changed or is missing. The comparison is against the playbook itself, so editing the lock does not hide an edited file. Run it from the version the lock names.
 
 ## The guard
 
-The prototype profile registers `.claude/hooks/agent-playbook-guard.mjs` as a Claude Code `PreToolUse` hook for Bash, PowerShell, Edit, Write, MultiEdit and NotebookEdit. It denies:
+Both profiles register `.claude/hooks/agent-playbook-guard.mjs` as a Claude Code `PreToolUse` hook for Bash, PowerShell, Edit, Write, MultiEdit and NotebookEdit. The guard reads the profile from `.agent-playbook.lock`.
+
+In the prototype it denies:
 
 - `git push` with `--force`, `--force-with-lease`, a `+refspec`, `--delete`, a `:refspec`, `--mirror`, `--all`, `--prune` or `--no-verify`;
 - pushes to `main` or `develop`, and a bare `git push` while on one of them;
 - `git commit` on `main` or `develop`, or with `--no-verify`;
-- commands that discard uncommitted work: `git reset --hard`, `git clean -f`, `git checkout -- <file>`, `git checkout -f`, `git restore <file>`, `git switch --discard-changes`, `git stash drop` and `git stash clear`, plus `git checkout -B` and `git switch -C`, which reset a branch;
+- commands that discard uncommitted work: `git reset --hard`, `git clean -f`, `git checkout -- <file>`, `git checkout -f`, `git restore <file>`, `git switch --discard-changes`, `git rm --force`, `git worktree remove --force`, `git stash drop` and `git stash clear`, plus `git checkout -B` and `git switch -C`, which reset a branch;
 - `git branch -d` and `-D`;
 - `gh run rerun`, `gh workflow run`, and `gh repo delete`, `archive`, `rename` or `edit`;
 - changes to `.github/workflows/`, `.agent-playbook.lock`, `.claude/settings.json` and every installed file, through the edit tools or through shell commands such as `>`, `sed -i`, `rm` or `mv`, and in PowerShell `Remove-Item`, `Set-Content`, `Out-File` and their aliases;
 - edits that change the agent-playbook block in `AGENTS.md` or `CLAUDE.md`.
 
 It asks for confirmation before `gh pr merge`. Each denial tells the agent what to do instead, for example `git stash push -m "<what>"` rather than discarding changes.
+
+In the product, engineers edit workflows, discard work and delete their own branches as part of the job, so the guard checks `git push` only. It denies `--force`, `--force-with-lease`, a `+refspec`, `--mirror`, `--all` and `--prune`, pushes to `main` or `develop`, deleting either of them included, and a bare `git push` while on one of them. The denial names the procedure that changes the branch: ship-to-staging for `develop`, release or hotfix for `main`.
 
 The git rules apply to this repository and its worktrees only. On macOS and Windows, which ignore case in file names, `.CLAUDE` counts as `.claude`. If the guard itself fails, it allows the call and shows the error.
 
@@ -118,7 +122,7 @@ The first time Claude Code opens the repository, it asks whether to trust the fo
 
 The guard is a Claude Code hook. Codex, Cursor and other agents get the rules in `AGENTS.md` and the GitHub checks, not the guard.
 
-[SETUP.md](SETUP.md) walks an agent through installing these on a new computer. Inside the repository, the check-setup procedure checks them, along with the GitHub sign-in, write access and whether the guard runs.
+[SETUP.md](SETUP.md) walks an agent through installing these on a new computer. In a prototype repository, the check-setup procedure checks them, along with the GitHub sign-in, write access and whether the guard runs.
 
 ## GitHub workflows
 

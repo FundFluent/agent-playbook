@@ -84,6 +84,7 @@ describe('discarding work', () => {
       'git restore src/page.txt', 'git restore --staged --worktree src/page.txt', 'git restore --source=HEAD~1 src/page.txt',
       'git switch --discard-changes develop', 'git switch -f develop', 'git switch -C develop', 'git checkout -B develop',
       'git stash drop', 'git stash clear', 'git branch -D develop', 'git branch -d develop', 'git branch --delete develop',
+      'git rm -f src/page.txt', 'git rm --force src/page.txt', 'git rm -rf src', 'git worktree remove --force ../tree', 'git worktree remove -f ../tree',
     ]);
   });
 
@@ -94,6 +95,7 @@ describe('discarding work', () => {
       'git restore --staged src/page.txt', 'git restore --theirs src/page.txt', 'git switch develop', 'git switch -c feature/z',
       'git stash', 'git stash push -m "set aside: header"', 'git stash pop', 'git stash list',
       'git status', 'git log --oneline -5', 'git branch --list', 'git merge origin/develop', 'git merge --abort', 'git fetch --prune origin',
+      'git rm src/page.txt', 'git rm -r --cached src', 'git rm -rf --cached src', 'git rm -f -n src/page.txt', 'git worktree remove ../tree', 'git worktree list',
     ]);
   });
 
@@ -280,6 +282,59 @@ describe('the agent-playbook block', () => {
     assert.equal(rewrite(`${text}\nMore notes.\n`), 'allow');
     assert.equal(rewrite(text.replace('## Never', '## Rarely')), 'deny');
     assert.equal(rewrite('# A fresh file\n'), 'deny');
+  });
+});
+
+describe('the product profile', () => {
+  let product;
+  before(() => {
+    product = initRepo(tempDir());
+    write(product, 'src/page.txt', 'v1\n');
+    install(product, 'product');
+    git(product, 'add', '-A');
+    git(product, 'commit', '-q', '-m', '[TEST] baseline');
+    git(product, 'branch', 'develop');
+    git(product, 'switch', '-q', '-c', 'feature/x');
+  });
+
+  const run = (command, tool = 'Bash') => runHook(product, tool, { command });
+  const expectProduct = (expected, commands, tool) => {
+    for (const command of commands) assert.equal(run(command, tool).permissionDecision, expected, command);
+  };
+
+  test('denies force pushes, and pushes to main or develop', () => {
+    expectProduct('deny', [
+      'git push --force', 'git push -f origin feature/x', 'git push --force-with-lease', 'git push origin +feature/x',
+      'git push origin main', 'git push origin HEAD:develop', 'git push origin --delete develop', 'git push origin :main',
+      'git push --all', 'git push --mirror', 'bash -c "git push --force"', 'echo ok && git push origin develop',
+    ]);
+    expectProduct('deny', ['git push --force', 'git push origin develop', 'pwsh -c "git push -f"'], 'PowerShell');
+  });
+
+  test('decides a bare push by the current branch, naming the procedure that changes it', () => {
+    expectProduct('allow', ['git push', 'git push -u origin HEAD']);
+    for (const [branch, procedure] of [['develop', /ship-to-staging/], ['main', /release, hotfix/]]) {
+      git(product, 'switch', '-q', branch);
+      try {
+        const result = run('git push');
+        assert.equal(result.permissionDecision, 'deny', branch);
+        assert.match(result.permissionDecisionReason, procedure, branch);
+        assert.equal(run('git commit -m "[TEST] change"').permissionDecision, 'allow', `commit on ${branch}`);
+      } finally {
+        git(product, 'switch', '-q', 'feature/x');
+      }
+    }
+  });
+
+  test('leaves everything else to the engineers', () => {
+    expectProduct('allow', [
+      'git push origin --delete feature/old', 'git push --no-verify', 'git commit --no-verify -m x',
+      'git reset --hard', 'git clean -fd', 'git checkout -- src/page.txt', 'git rm -f src/page.txt', 'git branch -D feature/old',
+      'gh pr merge 12 --merge', 'gh run rerun 123', 'rm -rf .github/workflows', 'echo x > .github/workflows/deploy.yml',
+    ]);
+    expectProduct('allow', ['Remove-Item -Recurse -Force .github\\workflows', 'git reset --hard'], 'PowerShell');
+    const edit = runHook(product, 'Edit', { file_path: path.join(product, '.github/workflows/deploy.yml'), old_string: 'a', new_string: 'b' });
+    assert.equal(edit.permissionDecision, 'allow');
   });
 });
 

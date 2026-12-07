@@ -5,10 +5,13 @@
 // the installer overwrites it, and the playbook check fails when it changes.
 //
 // Claude Code passes the tool call it is about to make on stdin. The guard denies calls that could lose
-// work or skip the review flow, and asks before a pull request is merged. It reads Bash commands, and
-// PowerShell commands, which Claude Code runs on Windows. It reads command text, so it stops accidents,
-// not someone set on getting around it. To turn it off for one session, start Claude Code with
-// AGENT_PLAYBOOK_GUARD=off; the agent cannot change that setting from inside the session.
+// work or skip the review flow, and asks before a pull request is merged. In a repository installed with
+// the product profile it checks git push only: no force pushes, and no pushes to main or develop.
+//
+// It reads Bash commands, and PowerShell commands, which Claude Code runs on Windows. It reads command
+// text, so it stops accidents, not someone set on getting around it. To turn it off for one session,
+// start Claude Code with AGENT_PLAYBOOK_GUARD=off; the agent cannot change that setting from inside the
+// session.
 
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
@@ -92,12 +95,16 @@ function relativeToProject(abs, project) {
 function readLock(project) {
   const owned = new Set();
   const blocks = new Set(DEFAULT_BLOCK_FILES);
+  let profile = null;
   for (const line of (readText(path.join(project, LOCK_FILE)) ?? '').split(/\r?\n/)) {
-    const [kind, , ...rest] = line.trim().split(/\s+/);
+    const [kind, value, ...rest] = line.trim().split(/\s+/);
+    if (kind === 'profile') profile = value;
     if (kind === 'file') owned.add(rest.join(' '));
     if (kind === 'block') blocks.add(rest.join(' '));
   }
-  return { owned, blocks };
+  // Engineers build the product: they edit workflows and discard work as part of the job, so there only
+  // pushes are checked. With no lock to say which profile this is, every rule applies.
+  return { owned, blocks, pushOnly: profile === 'product' };
 }
 
 class Context {
@@ -365,9 +372,12 @@ function globToRegExp(glob) {
   return new RegExp(`^${source}$`);
 }
 
-/** Whether a path a shell command writes to (or removes, with `removes`) belongs to the playbook. */
+/**
+ * Whether a path a shell command writes to (or removes, with `removes`) belongs to the playbook. With the
+ * product profile none does.
+ */
 function protectedTarget(arg, dir, ctx, { removes = false } = {}) {
-  if (!arg) return null;
+  if (!arg || ctx.pushOnly) return null;
   const rel = relativeToProject(path.resolve(dir, fromCommandLine(arg)), ctx.project);
   if (rel === null) return null;
   const guarded = [...ctx.protectedPaths(), ...ctx.blocks];
@@ -432,33 +442,59 @@ function discardsWork(sub, args, repo) {
       const [action] = args.filter((arg) => !arg.startsWith('-'));
       return action === 'drop' || action === 'clear' ? `git stash ${action} deletes saved changes for good.` : null;
     }
+    case 'rm': {
+      // Without --force, git refuses to remove a file that has uncommitted changes. --cached keeps the file.
+      const a = scan(args, '--pathspec-from-file');
+      return a.has('-f', '--force') && !a.has('--cached', '-n', '--dry-run') ? 'git rm --force deletes files together with their uncommitted changes.' : null;
+    }
+    case 'worktree': {
+      // Without --force, git refuses to remove a worktree that has uncommitted changes or untracked files.
+      const [action] = args.filter((arg) => !arg.startsWith('-'));
+      return action === 'remove' && scan(args).has('-f', '--force') ? 'git worktree remove --force deletes the worktree folder, uncommitted changes and untracked files included.' : null;
+    }
     default:
       return null;
   }
 }
 
-function checkPush(args, branch) {
+/** How main and develop change in the product, named by the procedures that open those pull requests. */
+const PRODUCT_ROUTES = {
+  develop: 'through pull requests from feature branches (ship-to-staging)',
+  main: 'through release and hotfix pull requests (release, hotfix)',
+};
+
+function checkPush(args, branch, pushOnly) {
   const a = scan(args, '--repo --receive-pack --exec -o --push-option');
   const [, ...refspecs] = a.positional;
   if (a.has('-f', '--force', '--force-with-lease', '--force-if-includes') || refspecs.some((spec) => spec.startsWith('+'))) {
-    return deny('Force-pushing replaces history on GitHub, and other people\'s work can be lost. Push new commits instead; if the branch has diverged, follow the update-branch procedure.');
+    const instead = pushOnly ? 'if the branch has diverged, merge instead of rebasing' : 'if the branch has diverged, follow the update-branch procedure';
+    return deny(`Force-pushing replaces history on GitHub, and other people's work can be lost. Push new commits instead; ${instead}.`);
   }
-  if (a.has('-d', '--delete', '--prune') || refspecs.some((spec) => spec.startsWith(':'))) {
-    return deny('Deleting branches on GitHub is left to the engineering team.');
+  if (pushOnly) {
+    // Engineers delete their own branches on GitHub. Deleting main or develop is caught below, as a push to them.
+    if (a.has('--mirror', '--all', '--prune')) return deny('Pushing every branch at once also changes main and develop. Push only the branch you are working on.');
+  } else {
+    if (a.has('-d', '--delete', '--prune') || refspecs.some((spec) => spec.startsWith(':'))) {
+      return deny('Deleting branches on GitHub is left to the engineering team.');
+    }
+    if (a.has('--mirror', '--all')) return deny('Pushing every branch at once is left to the engineering team. Push only the current branch.');
+    if (a.has('--no-verify')) return deny(NO_VERIFY);
   }
-  if (a.has('--mirror', '--all')) return deny('Pushing every branch at once is left to the engineering team. Push only the current branch.');
-  if (a.has('--no-verify')) return deny(NO_VERIFY);
 
   if (refspecs.length === 0) {
     const current = branch();
     if (!PROTECTED_BRANCHES.has(current)) return null;
-    return deny(`You are on ${current}, which changes through pull requests only. Start a feature branch (start-work) and open a pull request (open-pr).`);
+    return deny(pushOnly
+      ? `You are on ${current}, which changes only ${PRODUCT_ROUTES[current]}. Put these commits on a new branch and push that instead.`
+      : `You are on ${current}, which changes through pull requests only. Start a feature branch (start-work) and open a pull request (open-pr).`);
   }
   for (const spec of refspecs) {
     let destination = (spec.includes(':') ? spec.slice(spec.indexOf(':') + 1) : spec).replace(/^refs\/heads\//, '');
     if (destination === 'HEAD' || destination === '@') destination = branch();
     if (PROTECTED_BRANCHES.has(destination)) {
-      return deny(`Pushing to ${destination} directly is not allowed: ${destination} changes through pull requests only. Push a feature branch and open a pull request (open-pr).`);
+      return deny(pushOnly
+        ? `Pushing to ${destination} directly is not allowed: ${destination} changes only ${PRODUCT_ROUTES[destination]}.`
+        : `Pushing to ${destination} directly is not allowed: ${destination} changes through pull requests only. Push a feature branch and open a pull request (open-pr).`);
     }
   }
   return null;
@@ -490,7 +526,8 @@ function checkGit(args, cwd, ctx) {
   if (!sub || !ctx.isProjectRepository(dir)) return null;
   const branch = () => ctx.currentBranch(dir);
 
-  if (sub === 'push') return checkPush(rest, branch);
+  if (sub === 'push') return checkPush(rest, branch, ctx.pushOnly);
+  if (ctx.pushOnly) return null;
   if (sub === 'commit') return checkCommit(rest, branch);
   if (sub === 'branch') {
     const a = scan(rest, '-u --set-upstream-to --contains --no-contains --merged --no-merged --points-at --format --sort');
@@ -501,7 +538,6 @@ function checkGit(args, cwd, ctx) {
       const decision = protectedTarget(p, dir, ctx, { removes: true });
       if (decision) return decision;
     }
-    return null;
   }
   const reason = discardsWork(sub, rest, { isRef: (name) => ctx.isRef(dir, name), exists: (p) => existsSync(path.resolve(dir, p)) });
   return reason ? deny(`${reason} ${SET_ASIDE}`) : null;
@@ -575,10 +611,11 @@ function checkSimpleCommand(words, dir, ctx) {
   // In lower case: macOS and Windows find programs whatever the case, so GIT there runs git.
   const command = commandName(name).toLowerCase();
   if (command === 'git') return checkGit(args, dir, ctx);
-  if (command === 'gh') return checkGh(args);
   if (command === 'eval') return decideBash(args.join(' '), ctx, dir);
   const nested = nestedShell(command, args);
   if (nested) return nested.decide(nested.text, ctx, dir);
+  if (ctx.pushOnly) return null; // the rest guards gh and files, which the product profile leaves alone
+  if (command === 'gh') return checkGh(args);
   return checkFileCommand(command, args, dir, ctx) ?? checkInterpreter(command, args, ctx);
 }
 
@@ -750,12 +787,13 @@ function checkPowerShellCommand(words, dir, ctx) {
   const [name, ...args] = words;
   const command = commandName(name).toLowerCase();
   if (command === 'git') return checkGit(args, dir, ctx);
-  if (command === 'gh') return checkGh(args);
   if (command === 'invoke-expression' || command === 'iex') {
     return decidePowerShell(args.filter((arg) => !/^-command$/i.test(arg)).join(' '), ctx, dir);
   }
   const nested = nestedShell(command, args);
   if (nested) return nested.decide(nested.text, ctx, dir);
+  if (ctx.pushOnly) return null; // as in checkSimpleCommand
+  if (command === 'gh') return checkGh(args);
   if (PS_REMOVERS.has(command) || PS_WRITERS.has(command)) return checkPowerShellFile(command, args, dir, ctx);
   return checkFileCommand(command, args, dir, ctx) ?? checkInterpreter(command, args, ctx);
 }
@@ -836,6 +874,7 @@ function decideWrite(file, content, ctx) {
 }
 
 function decide(tool, input, ctx) {
+  if (ctx.pushOnly && tool !== 'Bash' && tool !== 'PowerShell') return null; // only commands can push
   switch (tool) {
     case 'Bash':
       return decideBash(String(input.command ?? ''), ctx);

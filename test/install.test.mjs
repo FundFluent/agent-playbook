@@ -11,7 +11,8 @@ import { hasGuard } from '../lib/settings.mjs';
 import { sha256, VERSION } from '../lib/util.mjs';
 import { escapeRegExp, install, read, ROOT, snapshot, tempDir, write } from './helpers.mjs';
 
-const PROTOTYPE_SKILLS = ['check-setup', 'start-work', 'status', 'update-branch', 'preview', 'open-pr', 'address-review', 'publish', 'write-spec', 'report-issue'];
+const PROTOTYPE_SKILLS = ['check-setup', 'start-work', 'status', 'update-branch', 'preview', 'open-pr', 'publish', 'write-spec', 'report-issue'];
+const PRODUCT_SKILLS = ['pick-up-ticket', 'port-from-prototype', 'ship-to-staging', 'release', 'hotfix', 'mirror-to-prototype'];
 const changes = (plan) => plan.actions.filter((action) => action.kind !== 'unchanged');
 
 function setLockedHash(dir, file, content) {
@@ -227,15 +228,15 @@ test('refuses to switch profiles', (t) => {
   assert.throws(() => planInstall(dir, 'product'), /Switching to "product" is not supported/);
 });
 
-test('the product profile installs its procedures and blocks, and no guard', (t) => {
+test('the product profile installs its procedures, blocks and the guard, and no pull request template', (t) => {
   const dir = tempDir(t);
   install(dir, 'product');
-  assert.ok(existsSync(path.join(dir, '.claude/skills/port-from-prototype/SKILL.md')));
-  assert.ok(existsSync(path.join(dir, '.claude/skills/mirror-to-prototype/SKILL.md')));
-  assert.ok(!existsSync(path.join(dir, '.claude/settings.json')));
-  assert.ok(!existsSync(path.join(dir, '.claude/hooks')));
+  for (const skill of PRODUCT_SKILLS) assert.ok(existsSync(path.join(dir, `.claude/skills/${skill}/SKILL.md`)), skill);
+  assert.equal(read(dir, '.claude/hooks/agent-playbook-guard.mjs'), readFileSync(path.join(ROOT, 'hooks/agent-playbook-guard.mjs'), 'utf8'));
+  assert.ok(hasGuard(read(dir, '.claude/settings.json')));
   assert.ok(!existsSync(path.join(dir, '.github')));
   assert.match(read(dir, 'AGENTS.md'), /# Working in this product repository/);
+  assert.equal(parseLock(read(dir, '.agent-playbook.lock')).profile, 'product', 'the guard reads the profile from the lock');
   assert.deepEqual(check(dir).problems, []);
 });
 

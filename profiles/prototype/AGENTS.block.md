@@ -23,7 +23,6 @@ Each procedure is a file of numbered steps. When the user's request matches one,
 | update their branch with the latest `develop`, or fix merge conflicts | `.claude/skills/update-branch/SKILL.md` |
 | see the prototype running on this computer, or take screenshots | `.claude/skills/preview/SKILL.md` |
 | commit, push and open a pull request into `develop` | `.claude/skills/open-pr/SKILL.md` |
-| respond to review comments on a pull request | `.claude/skills/address-review/SKILL.md` |
 | publish the prototype site | `.claude/skills/publish/SKILL.md` |
 | write a spec and open a ticket for the engineering team | `.claude/skills/write-spec/SKILL.md` |
 | report a problem in the live product | `.claude/skills/report-issue/SKILL.md` |

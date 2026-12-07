@@ -6,7 +6,7 @@ description: Bring a merged prototype pull request into the live product reposit
 # Port a prototype pull request into the product
 
 1. Read the Project details section of AGENTS.md: the prototype repository, the paths that map one to one, and the prototype-only files.
-2. Start from the latest `develop` here:
+2. If pick-up-ticket did not already start a branch for this ticket, start one from the latest `develop` here:
    ```bash
    git switch develop
    git pull --ff-only origin develop
@@ -31,4 +31,4 @@ description: Bring a merged prototype pull request into the live product reposit
    ```
    Any hit means a prototype-only import came along. Remove it.
 7. Wire the screens to the real API. Where the spec does not say what a field means, ask on the ticket instead of guessing.
-8. Run the checks from the project details, then open a pull request into `develop` that links the ticket and the prototype pull request.
+8. Take it to staging with ship-to-staging: it runs the checks and opens a pull request into `develop` that links the ticket and the prototype pull request.

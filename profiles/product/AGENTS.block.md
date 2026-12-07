@@ -6,24 +6,34 @@ This repository is the **live product**. A separate prototype repository holds d
 
 ## How work flows
 
-1. A ticket arrives in To Do.
+1. A ticket arrives in To Do. Review it and start a branch (pick-up-ticket).
 2. Port the design (port-from-prototype) and wire it to real data.
-3. Merge into `develop`, which updates staging. Move the ticket to Ready for QA, and ask the client to check staging when the ticket says so.
-4. Release through `main` on the agreed date. Move the ticket to Released, then to All Set once the client confirms.
+3. Merge into `develop`, which updates staging, and test it there (ship-to-staging). The ticket moves to Ready for QA, then QA Done; when the ticket asks for it, the client checks staging first.
+4. Release through `main` on the agreed date (release). The ticket moves to Released, then to All Set once the client confirms.
 5. If the design changed while you built it, mirror the change into the prototype (mirror-to-prototype).
 
-Urgent fixes run the other way: fix the product first, then mirror the fix into the prototype's `develop`, so the next design does not bring the bug back.
+Urgent fixes run the other way (hotfix): fix the product first, test it on staging, release it, then mirror the fix into the prototype's `develop`, so the next design does not bring the bug back.
+
+## The project board
+
+Tickets move through these columns, named in the project details: To Do, Doing, Ready for QA, QA Done, Released, All Set. When a procedure moves a ticket or comments on it, show the user the change first. Use your board tool if you have one; otherwise tell the user what to change.
 
 ## Procedures
 
 | When you need to | Follow |
 |---|---|
+| review a ticket and start it | `.claude/skills/pick-up-ticket/SKILL.md` |
 | bring a prototype pull request into this repository | `.claude/skills/port-from-prototype/SKILL.md` |
+| take finished work to staging and QA | `.claude/skills/ship-to-staging/SKILL.md` |
+| release to production | `.claude/skills/release/SKILL.md` |
+| fix an urgent problem in production | `.claude/skills/hotfix/SKILL.md` |
 | copy a product change back into the prototype | `.claude/skills/mirror-to-prototype/SKILL.md` |
 
 ## Never
 
 - Post on, move or mention people on the project board without the user's go-ahead.
-- Push to `main` directly, or release without an agreed date.
+- Push to `main` or `develop` directly, force-push, or release without an agreed date.
 - Copy prototype-only files into this repository: files with the prototype's seam marker, and mock data folders. The project details list them.
-- Edit this block, `.agent-playbook.lock` or the installed procedure files. Project-specific notes go outside the markers.
+- Edit this block, `.agent-playbook.lock`, the installed procedure files or `.claude/hooks/agent-playbook-guard.mjs`. Project-specific notes go outside the markers.
+
+In Claude Code, a hook blocks force-pushes and pushes to `main` or `develop`. When it blocks a push, tell the user what it blocked and which procedure changes that branch instead, and do not look for another way around it. If the user still needs that push, they can start Claude Code again with `AGENT_PLAYBOOK_GUARD=off`; you cannot turn the hook off yourself.

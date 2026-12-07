@@ -1,9 +1,12 @@
 {
   "description": "The live product, built by the engineering team from tickets and prototype pull requests.",
-  "skills": ["port-from-prototype", "mirror-to-prototype"],
+  "skills": ["pick-up-ticket", "port-from-prototype", "ship-to-staging", "release", "hotfix", "mirror-to-prototype"],
+  "files": [
+    { "from": "hooks/agent-playbook-guard.mjs", "to": ".claude/hooks/agent-playbook-guard.mjs" }
+  ],
   "blocks": [
     { "file": "AGENTS.md", "block": "profiles/product/AGENTS.block.md", "newFileTail": "profiles/product/project-details.md" },
     { "file": "CLAUDE.md", "block": "profiles/CLAUDE.block.md" }
   ],
-  "claudeHook": false
+  "claudeHook": true
 }
