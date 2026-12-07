@@ -9,8 +9,9 @@
 // the product profile it checks pushes and merges only: no force pushes, no pushes to main or develop,
 // and a question before a pull request is merged.
 //
-// It reads Bash commands, and PowerShell commands, which Claude Code runs on Windows. It reads command
-// text, so it stops accidents, not someone set on getting around it. To turn it off for one session,
+// It reads Bash and PowerShell commands (Claude Code runs PowerShell on Windows), and the tools of a
+// GitHub MCP server that merge a pull request or write to a branch. It reads command text, so it stops
+// accidents, not someone set on getting around it. To turn it off for one session,
 // start Claude Code with AGENT_PLAYBOOK_GUARD=off; the agent cannot change that setting from inside the
 // session.
 
@@ -547,12 +548,13 @@ function checkGit(args, cwd, ctx) {
 // ---------------------------------------------------------------------------------------------------
 // Other commands
 
+const MERGE_REASON = 'Merging a pull request changes a shared branch. Check that this is the pull request the user means to merge, and that they asked for it.';
+
 function checkGh(args, product) {
   const a = scan(args, '-R --repo -X --method -H --header -f --field -F --raw-field -q --jq -t --template --input');
   const [group, action] = a.positional;
-  const mergeReason = 'Merging a pull request changes a shared branch. Check that this is the pull request the user means to merge, and that they asked for it.';
-  if (group === 'pr' && action === 'merge') return ask(mergeReason);
-  if (group === 'api' && a.positional.some((p) => /\/pulls\/\d+\/merge\b/.test(p))) return ask(mergeReason);
+  if (group === 'pr' && action === 'merge') return ask(MERGE_REASON);
+  if (group === 'api' && a.positional.some((p) => /\/pulls\/\d+\/merge\b/.test(p))) return ask(MERGE_REASON);
   if (product) return null; // engineers re-run workflows and manage the repository themselves
   if (group === 'run' && action === 'rerun') return deny('Re-running a failed workflow hides the failure. Send the link of the failed run to the engineering team instead.');
   if (group === 'workflow' && action === 'run') return deny('Starting workflows by hand is left to the engineering team.');
@@ -875,8 +877,29 @@ function decideWrite(file, content, ctx) {
   return innerBlock(String(content ?? '')) === current.block ? null : deny(blockEditReason(current.rel));
 }
 
+// ---------------------------------------------------------------------------------------------------
+// GitHub MCP tools
+
+// The tools of a GitHub MCP server that merge a pull request or write to a branch. Whoever adds the
+// server chooses its name, and a plugin puts its own name in front, so any server name matches.
+// lib/settings.mjs registers the hook for the same tools.
+const GITHUB_TOOL = /^mcp__.+__(merge_pull_request|push_files|create_or_update_file|delete_file)$/;
+
+function checkGitHubTool(action, input, product) {
+  if (action === 'merge_pull_request') return ask(MERGE_REASON);
+  // The other three commit straight to a branch on GitHub, as a push does.
+  const branch = typeof input.branch === 'string' ? input.branch.trim().replace(/^refs\/heads\//, '') : '';
+  if (!branch) return deny('Name the branch to write to: without one, GitHub writes to the default branch of the repository.');
+  if (!PROTECTED_BRANCHES.has(branch)) return null;
+  return deny(product
+    ? `Writing to ${branch} directly is not allowed: ${branch} changes only ${PRODUCT_ROUTES[branch]}.`
+    : `Writing to ${branch} directly is not allowed: ${branch} changes through pull requests only. Write to a feature branch and open a pull request (open-pr).`);
+}
+
 function decide(tool, input, ctx) {
-  if (ctx.product && tool !== 'Bash' && tool !== 'PowerShell') return null; // only commands push or merge
+  const github = GITHUB_TOOL.exec(String(tool));
+  if (github) return checkGitHubTool(github[1], input, ctx.product);
+  if (ctx.product && tool !== 'Bash' && tool !== 'PowerShell') return null; // the edit tools neither push nor merge
   switch (tool) {
     case 'Bash':
       return decideBash(String(input.command ?? ''), ctx);

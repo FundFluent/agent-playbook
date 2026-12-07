@@ -206,6 +206,19 @@ test('registers the guard in existing settings without losing anything', (t) => 
   assert.equal(JSON.parse(read(dir, '.claude/settings.json')).hooks.PreToolUse.length, 2, 'not registered twice');
 });
 
+test('replaces the guard entry of an earlier version, which check reports until then', (t) => {
+  const dir = tempDir(t);
+  install(dir);
+  const settings = JSON.parse(read(dir, '.claude/settings.json'));
+  settings.hooks.PreToolUse[0].matcher = 'Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit'; // as registered up to 1.3.0
+  write(dir, '.claude/settings.json', `${JSON.stringify(settings, null, 2)}\n`);
+  assert.ok(check(dir).problems.some((problem) => problem.includes('does not register the agent-playbook guard')));
+  install(dir);
+  assert.equal(JSON.parse(read(dir, '.claude/settings.json')).hooks.PreToolUse.length, 1);
+  assert.ok(hasGuard(read(dir, '.claude/settings.json')));
+  assert.deepEqual(check(dir).problems, []);
+});
+
 test('refuses to touch settings that are not valid JSON, and writes nothing', (t) => {
   const dir = tempDir(t);
   write(dir, '.claude/settings.json', '{ "hooks": ');

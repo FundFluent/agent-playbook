@@ -14,7 +14,7 @@ It installs:
 
 - **Procedures**, as Claude Code skills under `.claude/skills/`: numbered steps for each part of the workflow. In the prototype: setting up a computer, starting work, previewing, opening a pull request, publishing and handing over to engineering. In the product: picking up a ticket, porting the design, taking it to staging, releasing and fixing urgent problems.
 - **A rules block** in `AGENTS.md` and `CLAUDE.md`, between `<!-- agent-playbook:begin -->` and `<!-- agent-playbook:end -->`. Codex, Cursor and other agents read `AGENTS.md`; Claude Code reads it through an `@AGENTS.md` import in `CLAUDE.md`.
-- **A guard**: a Claude Code hook. In the prototype it blocks force-pushes, pushes and commits to `main` or `develop`, commands that discard uncommitted work, and edits to workflow and playbook files. In the product it blocks force-pushes and pushes to `main` or `develop`. In both it asks before a pull request is merged.
+- **A guard**: a Claude Code hook. In the prototype it blocks force-pushes, pushes and commits to `main` or `develop`, commands that discard uncommitted work, and edits to workflow and playbook files. In the product it blocks force-pushes and pushes to `main` or `develop`. In both it asks before a pull request is merged, and it applies the same rules to the tools of a GitHub MCP server that merge a pull request or write to a branch.
 - **`.agent-playbook.lock`**, which records the version and a hash of every installed file and block. Upgrades use it so they never overwrite a local edit by surprise, and the check uses it to spot changes.
 
 ## Profiles
@@ -29,7 +29,7 @@ It installs:
 Run it from the root of the repository. It needs Node 18 or later and has no dependencies.
 
 ```bash
-npx --yes github:FundFluent/agent-playbook#v1.3.0 install prototype
+npx --yes github:FundFluent/agent-playbook#v1.4.0 install prototype
 ```
 
 From a clone of this repository:
@@ -69,19 +69,20 @@ Run install again with the new version tag. Files and blocks unchanged since the
 ## Check
 
 ```bash
-npx --yes github:FundFluent/agent-playbook#v1.3.0 check
+npx --yes github:FundFluent/agent-playbook#v1.4.0 check
 ```
 
 It compares every installed file and block with the version recorded in `.agent-playbook.lock`, and checks that the guard is still registered. It exits with 1 when something was changed or is missing. The comparison is against the playbook itself, so editing the lock does not hide an edited file. Run it from the version the lock names.
 
 ## The guard
 
-Both profiles register `.claude/hooks/agent-playbook-guard.mjs` as a Claude Code `PreToolUse` hook for Bash, PowerShell, Edit, Write, MultiEdit and NotebookEdit. The guard reads the profile from `.agent-playbook.lock`.
+Both profiles register `.claude/hooks/agent-playbook-guard.mjs` as a Claude Code `PreToolUse` hook for Bash, PowerShell, Edit, Write, MultiEdit and NotebookEdit, and for four tools of a GitHub MCP server, whatever the server is called: `merge_pull_request`, `push_files`, `create_or_update_file` and `delete_file`. The guard reads the profile from `.agent-playbook.lock`.
 
 In the prototype it denies:
 
 - `git push` with `--force`, `--force-with-lease`, a `+refspec`, `--delete`, a `:refspec`, `--mirror`, `--all`, `--prune` or `--no-verify`;
 - pushes to `main` or `develop`, and a bare `git push` while on one of them;
+- the GitHub MCP tools `push_files`, `create_or_update_file` and `delete_file` on `main` or `develop`, or with no branch named, since GitHub then writes to the default branch;
 - `git commit` on `main` or `develop`, or with `--no-verify`;
 - commands that discard uncommitted work: `git reset --hard`, `git clean -f`, `git checkout -- <file>`, `git checkout -f`, `git restore <file>`, `git switch --discard-changes`, `git rm --force`, `git worktree remove --force`, `git stash drop` and `git stash clear`, plus `git checkout -B` and `git switch -C`, which reset a branch;
 - `git branch -d` and `-D`;
@@ -89,9 +90,9 @@ In the prototype it denies:
 - changes to `.github/workflows/`, `.agent-playbook.lock`, `.claude/settings.json` and every installed file, through the edit tools or through shell commands such as `>`, `sed -i`, `rm` or `mv`, and in PowerShell `Remove-Item`, `Set-Content`, `Out-File` and their aliases;
 - edits that change the agent-playbook block in `AGENTS.md` or `CLAUDE.md`.
 
-It asks for confirmation before `gh pr merge`. Each denial tells the agent what to do instead, for example `git stash push -m "<what>"` rather than discarding changes.
+It asks for confirmation before `gh pr merge` and before the GitHub MCP tool `merge_pull_request`. Each denial tells the agent what to do instead, for example `git stash push -m "<what>"` rather than discarding changes.
 
-In the product, engineers edit workflows, discard work and delete their own branches as part of the job, so the guard checks pushes and merges only. It denies `--force`, `--force-with-lease`, a `+refspec`, `--mirror`, `--all` and `--prune`, pushes to `main` or `develop`, deleting either of them included, and a bare `git push` while on one of them. The denial names the procedure that changes the branch: ship-to-staging for `develop`, release or hotfix for `main`. It also asks for confirmation before `gh pr merge`, because merging into `main` releases the product.
+In the product, engineers edit workflows, discard work and delete their own branches as part of the job, so the guard checks pushes and merges only. It denies `--force`, `--force-with-lease`, a `+refspec`, `--mirror`, `--all` and `--prune`, pushes to `main` or `develop`, deleting either of them included, and a bare `git push` while on one of them. The denial names the procedure that changes the branch: ship-to-staging for `develop`, release or hotfix for `main`. It also asks for confirmation before `gh pr merge` and the GitHub MCP tool `merge_pull_request`, because merging into `main` releases the product. It denies the GitHub MCP tools `push_files`, `create_or_update_file` and `delete_file` on `main` or `develop`, or with no branch named.
 
 The git rules apply to this repository and its worktrees only. On macOS and Windows, which ignore case in file names, `.CLAUDE` counts as `.claude`. If the guard itself fails, it allows the call and shows the error.
 
@@ -136,6 +137,7 @@ Two templates in [`profiles/prototype/github/`](profiles/prototype/github/), add
 These measures stop accidents. They do not stop someone with write access who sets out to get around them.
 
 - The guard reads command text. Variables, aliases it does not know, scripts and other spellings can get through, in Bash and in PowerShell.
+- Of the MCP tools, the guard checks only the four GitHub tools named above. Other servers, and GitHub tools with other names, get through, and a file changed on GitHub through these tools is not checked against the protected files.
 - `AGENTS.md` is a request; an agent can ignore it.
 - The workflows check real commits, but a pull request can change a workflow, and a direct push can change the deploy workflow itself.
 - A direct push of exactly the head of an open pull request into `main` passes the deploy guard, because GitHub then marks that pull request as merged.

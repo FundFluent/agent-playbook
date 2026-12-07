@@ -218,6 +218,35 @@ describe('gh', () => {
   });
 });
 
+describe('GitHub MCP tools', () => {
+  const repo = { owner: 'owner', repo: 'name' };
+  const writes = (branch) => ({
+    push_files: { ...repo, branch, files: [{ path: 'src/page.txt', content: 'v2\n' }], message: 'x' },
+    create_or_update_file: { ...repo, branch, path: 'src/page.txt', content: 'v2\n', message: 'x' },
+    delete_file: { ...repo, branch, path: 'src/page.txt', message: 'x' },
+  });
+
+  test('asks before a merge, whatever the server is called', () => {
+    for (const tool of ['mcp__github__merge_pull_request', 'mcp__plugin_engineering_github__merge_pull_request']) {
+      assert.equal(decision(tool, { ...repo, pullNumber: 12, merge_method: 'merge' }), 'ask', tool);
+    }
+  });
+
+  test('denies writing to main or develop, or to no named branch, and allows a feature branch', () => {
+    for (const branch of ['main', 'develop', 'refs/heads/main', ' develop ', '', undefined]) {
+      for (const [name, input] of Object.entries(writes(branch))) assert.equal(decision(`mcp__github__${name}`, input), 'deny', `${name} to ${branch}`);
+    }
+    for (const [name, input] of Object.entries(writes('feature/x'))) assert.equal(decision(`mcp__github__${name}`, input), 'allow', name);
+    assert.match(runHook(project, 'mcp__github__push_files', writes('develop').push_files).permissionDecisionReason, /open-pr/);
+  });
+
+  test('leaves the other tools of the server alone', () => {
+    assert.equal(decision('mcp__github__get_file_contents', { ...repo, path: 'README.md', ref: 'main' }), 'allow');
+    assert.equal(decision('mcp__github__create_pull_request', { ...repo, head: 'feature/x', base: 'develop', title: 'x' }), 'allow');
+    assert.equal(decision('mcp__github__merge_pull_request_status', { ...repo, pullNumber: 12 }), 'allow');
+  });
+});
+
 describe('protected files', () => {
   test('denies shell commands that write to or remove playbook and workflow files', () => {
     expect('deny', [
@@ -332,6 +361,17 @@ describe('the product profile', () => {
     expectProduct('deny', ['gh pr merge 12 --merge && git push --force'], 'Bash');
   });
 
+  test('asks before a GitHub MCP merge, and denies its writes to main or develop', () => {
+    const github = (name, input) => runHook(product, `mcp__github__${name}`, { owner: 'owner', repo: 'name', ...input });
+    assert.equal(github('merge_pull_request', { pullNumber: 12 }).permissionDecision, 'ask');
+    for (const [branch, procedure] of [['develop', /ship-to-staging/], ['main', /release, hotfix/]]) {
+      const result = github('push_files', { branch, files: [{ path: 'src/page.txt', content: 'v2\n' }], message: 'x' });
+      assert.equal(result.permissionDecision, 'deny', branch);
+      assert.match(result.permissionDecisionReason, procedure, branch);
+    }
+    assert.equal(github('create_or_update_file', { branch: 'feature/x', path: 'src/page.txt', content: 'v2\n', message: 'x' }).permissionDecision, 'allow');
+  });
+
   test('leaves everything else to the engineers', () => {
     expectProduct('allow', [
       'git push origin --delete feature/old', 'git push --no-verify', 'git commit --no-verify -m x',
@@ -361,7 +401,16 @@ describe('running', () => {
   test('settings.json starts the installed copy with node directly, without a shell', () => {
     const settings = JSON.parse(read(project, '.claude/settings.json'));
     const entry = settings.hooks.PreToolUse.find((e) => e.hooks.some((hook) => (hook.args ?? []).some((arg) => arg.includes('agent-playbook-guard'))));
-    assert.equal(entry.matcher, 'Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit');
+    // Claude Code reads a matcher with characters beyond letters, digits, _, -, spaces, commas and | as an
+    // unanchored regular expression.
+    assert.match(entry.matcher, /[^\w\s,|-]/);
+    const matches = (tool) => new RegExp(entry.matcher).test(tool);
+    for (const tool of ['Bash', 'PowerShell', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'mcp__github__merge_pull_request', 'mcp__github__push_files', 'mcp__github__create_or_update_file', 'mcp__plugin_engineering_github__delete_file']) {
+      assert.ok(matches(tool), tool);
+    }
+    for (const tool of ['BashOutput', 'TodoWrite', 'mcp__trello__trelloWriteCard', 'mcp__github__get_file_contents', 'mcp__github__merge_pull_request_status']) {
+      assert.ok(!matches(tool), tool);
+    }
     const [hook] = entry.hooks;
     assert.equal(hook.command, 'node');
     // Claude Code replaces ${CLAUDE_PROJECT_DIR} in each argument, then starts the program as it is.
