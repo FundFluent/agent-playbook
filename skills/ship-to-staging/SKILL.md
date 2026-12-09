@@ -1,6 +1,6 @@
 ---
 name: ship-to-staging
-description: Take a finished ticket to staging: run the checks, open a pull request into develop, merge it when the user says so, test the change on staging, and move the ticket to Ready for QA and then QA Done. Use when the work on a ticket is done, or the user says "上 staging", "合進 develop", "送測", "ship to staging", "ready for QA".
+description: 'Take a finished ticket to staging: run the checks, open a pull request into develop, merge it when the user says so, test the change on staging, and move the ticket to Ready for QA and then QA Done. Use when the work on a ticket is done, or the user says "上 staging", "合進 develop", "送測", "ship to staging", "ready for QA".'
 ---
 
 # Take a ticket to staging

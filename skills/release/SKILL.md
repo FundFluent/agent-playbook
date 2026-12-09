@@ -1,6 +1,6 @@
 ---
 name: release
-description: Release develop to production through main on the agreed date: list the tickets going out, open the release pull request, merge it when the user says so, watch the production deploy and move the tickets to Released. Use when the user wants to release or deploy to production, or says "release", "發版", "上線", "上 production", "上正式".
+description: 'Release develop to production through main on the agreed date: list the tickets going out, open the release pull request, merge it when the user says so, watch the production deploy and move the tickets to Released. Use when the user wants to release or deploy to production, or says "release", "發版", "上線", "上 production", "上正式".'
 ---
 
 # Release to production

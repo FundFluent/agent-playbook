@@ -29,7 +29,7 @@ It installs:
 Run it from the root of the repository. It needs Node 18 or later and has no dependencies.
 
 ```bash
-npx --yes github:FundFluent/agent-playbook#v1.4.0 install prototype
+npx --yes github:FundFluent/agent-playbook#v1.4.1 install prototype
 ```
 
 From a clone of this repository:
@@ -49,7 +49,7 @@ Install refuses, and changes nothing, when it would overwrite something it did n
 |---|---|
 | `.claude/skills/<procedure>/SKILL.md` | written; owned by the playbook |
 | `.claude/hooks/agent-playbook-guard.mjs` | written; owned by the playbook |
-| `AGENTS.md`, `CLAUDE.md` | the block is added or replaced, and the rest of the file is left alone. `AGENTS.md` also gets a Project details section if it has none |
+| `AGENTS.md`, `CLAUDE.md` | the block is added or replaced, and the rest of the file is left alone, except a line that repeats the block's `@AGENTS.md` import, which is removed. `AGENTS.md` also gets a Project details section if it has none |
 | `.claude/settings.json` | the guard is registered as a hook; other settings are kept |
 | `.github/pull_request_template.md` | created only if missing; yours to edit (prototype) |
 | `.agent-playbook.lock` | written |
@@ -69,7 +69,7 @@ Run install again with the new version tag. Files and blocks unchanged since the
 ## Check
 
 ```bash
-npx --yes github:FundFluent/agent-playbook#v1.4.0 check
+npx --yes github:FundFluent/agent-playbook#v1.4.1 check
 ```
 
 It compares every installed file and block with the version recorded in `.agent-playbook.lock`, and checks that the guard is still registered. It exits with 1 when something was changed or is missing. The comparison is against the playbook itself, so editing the lock does not hide an edited file. Run it from the version the lock names.

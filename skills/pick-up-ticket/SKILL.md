@@ -1,6 +1,6 @@
 ---
 name: pick-up-ticket
-description: Review a ticket from the project board and start it in the product repository: read the spec and the linked prototype pull request, raise questions, start a branch from the latest develop and move the ticket to Doing. Use when the user picks up or starts a ticket, asks what to work on next, or says "接票", "開始做這張", "下一張做什麼", "pick up the ticket", "start the ticket".
+description: 'Review a ticket from the project board and start it in the product repository: read the spec and the linked prototype pull request, raise questions, start a branch from the latest develop and move the ticket to Doing. Use when the user picks up or starts a ticket, asks what to work on next, or says "接票", "開始做這張", "下一張做什麼", "pick up the ticket", "start the ticket".'
 ---
 
 # Pick up a ticket

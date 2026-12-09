@@ -1,6 +1,6 @@
 ---
 name: check-setup
-description: Check that this computer is ready to work in the prototype, and help fix what is missing: Node, Git, the GitHub CLI and its sign-in, write access to this repository, the name and email for commits, the Claude Code version, the guard and the project board. Use on a new computer, after cloning or first opening the repository, when a command fails because a tool is missing, or when the user says "check my setup", "set up my computer", "command not found", "檢查環境", "設定電腦", "新電腦", "裝好了嗎", "指令找不到".
+description: 'Check that this computer is ready to work in the prototype, and help fix what is missing: Node, Git, the GitHub CLI and its sign-in, write access to this repository, the name and email for commits, the Claude Code version, the guard and the project board. Use on a new computer, after cloning or first opening the repository, when a command fails because a tool is missing, or when the user says "check my setup", "set up my computer", "command not found", "檢查環境", "設定電腦", "新電腦", "裝好了嗎", "指令找不到".'
 ---
 
 # Check the setup

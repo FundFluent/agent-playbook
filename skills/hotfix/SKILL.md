@@ -1,6 +1,6 @@
 ---
 name: hotfix
-description: Fix an urgent problem in production: branch from main, make the smallest fix, test it on staging, release it with the user's go-ahead and copy it into the prototype. Use for an URGENT ticket, when the live product is broken, shows wrong data or stops people from working, or when the user says "hotfix", "急修", "正式站壞了", "production is down".
+description: 'Fix an urgent problem in production: branch from main, make the smallest fix, test it on staging, release it with the user''s go-ahead and copy it into the prototype. Use for an URGENT ticket, when the live product is broken, shows wrong data or stops people from working, or when the user says "hotfix", "急修", "正式站壞了", "production is down".'
 ---
 
 # Fix an urgent problem in production

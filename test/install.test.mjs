@@ -75,6 +75,32 @@ test('keeps Windows line endings in a file it edits', (t) => {
   assert.deepEqual(changes(install(dir)), []);
 });
 
+test('removes a line in CLAUDE.md that repeats the block\'s @AGENTS.md import', (t) => {
+  for (const eol of ['\n', '\r\n']) {
+    const dir = tempDir(t);
+    write(dir, 'CLAUDE.md', ['@AGENTS.md', '', '# Engineering notes', '', 'Run the dev server.', ''].join(eol));
+    const action = install(dir).actions.find((entry) => entry.file === 'CLAUDE.md');
+    assert.equal(action.note, 'block added, repeated @AGENTS.md import removed');
+    const text = read(dir, 'CLAUDE.md');
+    assert.equal(text.match(/^@AGENTS\.md\r?$/gm).length, 1);
+    assert.ok(text.endsWith(`${END}${eol}${eol}# Engineering notes${eol}${eol}Run the dev server.${eol}`));
+    assert.deepEqual(check(dir).problems, []);
+    assert.deepEqual(changes(install(dir)), []);
+  }
+});
+
+test('a later install removes a repeated import an earlier one left, but not one in fenced code', (t) => {
+  const dir = tempDir(t);
+  install(dir);
+  const installed = read(dir, 'CLAUDE.md');
+  const fenced = '```md\n@AGENTS.md\n```\n';
+  write(dir, 'CLAUDE.md', `${installed}\n@AGENTS.md\n\n${fenced}`);
+  const action = install(dir).actions.find((entry) => entry.file === 'CLAUDE.md');
+  assert.equal(action.note, 'repeated @AGENTS.md import removed');
+  assert.equal(read(dir, 'CLAUDE.md'), `${installed}\n${fenced}`);
+  assert.deepEqual(check(dir).problems, []);
+});
+
 test('adds the block and a Project details section to an existing AGENTS.md', (t) => {
   const dir = tempDir(t);
   write(dir, 'AGENTS.md', '# Agents\n\nUse the package manager in the lockfile.\n');
@@ -271,6 +297,20 @@ test('every skill has a name that matches its folder and a description', () => {
     assert.ok(front, `${skill} has frontmatter`);
     assert.match(front[1], new RegExp(`^name: ${skill}$`, 'm'));
     assert.match(front[1], /^description: .{80,}$/m);
+  }
+});
+
+test('every skill frontmatter value is one line of YAML that strict parsers accept', () => {
+  // A plain YAML value ends at ': ', ' #' or a final ':', so a value that holds one goes in single
+  // quotes. Claude Code reads such a value anyway; stricter parsers stop with an error.
+  for (const skill of readdirSync(path.join(ROOT, 'skills'))) {
+    const text = readFileSync(path.join(ROOT, 'skills', skill, 'SKILL.md'), 'utf8');
+    for (const line of text.match(/^---\n([\s\S]*?)\n---\n/)[1].split('\n')) {
+      const [, key, value] = line.match(/^([a-z][a-z-]*): (.+)$/) ?? [];
+      assert.ok(key, `${skill}: ${line} is not a key and a value on one line`);
+      if (value.startsWith("'")) assert.match(value, /^'(?:[^']|'')*'$/, `${skill}: ${key} has an unclosed quote`);
+      else assert.doesNotMatch(value, /: |:$| #|^[-?:](?:\s|$)|^[,[\]{}#&*!|>'"%@`]/, `${skill}: ${key} needs single quotes`);
+    }
   }
 });
 
