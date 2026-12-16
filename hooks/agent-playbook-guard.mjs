@@ -7,7 +7,7 @@
 // Claude Code passes the tool call it is about to make on stdin. The guard denies calls that could lose
 // work or skip the review flow, and asks before a pull request is merged. In a repository installed with
 // the product profile it checks pushes and merges only: no force pushes, no pushes to main or develop,
-// and a question before a pull request is merged.
+// and a question before a pull request is merged into any branch but develop.
 //
 // It reads Bash and PowerShell commands (Claude Code runs PowerShell on Windows), and the tools of a
 // GitHub MCP server that merge a pull request or write to a branch. It reads command text, so it stops
@@ -121,19 +121,28 @@ class Context {
     return [WORKFLOWS, ...PLAYBOOK_FILES, ...this.owned];
   }
 
-  /** Output of a git command, or null when it fails. Cached for the length of one hook call. */
-  git(dir, ...args) {
-    const key = [dir, ...args].join('\0');
+  /** Output of a command, or null when it fails. Cached for the length of one hook call. */
+  run(program, dir, args, timeout) {
+    const key = [program, dir, ...args].join('\0');
     if (!this.results.has(key)) {
       let output = null;
       try {
-        output = execFileSync('git', args, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 }).trim();
+        output = execFileSync(program, args, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout }).trim();
       } catch {
         output = null;
       }
       this.results.set(key, output);
     }
     return this.results.get(key);
+  }
+
+  git(dir, ...args) {
+    return this.run('git', dir, args, 5000);
+  }
+
+  /** gh answers from GitHub, so it gets longer than git. */
+  gh(dir, ...args) {
+    return this.run('gh', dir, args, 10000);
   }
 
   /** Git rules apply to this project's repository only, including its worktrees. */
@@ -550,12 +559,42 @@ function checkGit(args, cwd, ctx) {
 
 const MERGE_REASON = 'Merging a pull request changes a shared branch. Check that this is the pull request the user means to merge, and that they asked for it.';
 
-function checkGh(args, product) {
-  const a = scan(args, '-R --repo -X --method -H --header -f --field -F --raw-field -q --jq -t --template --input');
-  const [group, action] = a.positional;
-  if (group === 'pr' && action === 'merge') return ask(MERGE_REASON);
-  if (group === 'api' && a.positional.some((p) => /\/pulls\/\d+\/merge\b/.test(p))) return ask(MERGE_REASON);
-  if (product) return null; // engineers re-run workflows and manage the repository themselves
+// In the product, a merge into develop only updates staging, where the team tests before a release takes
+// it to main, so it goes ahead without a question. The guard asks GitHub through gh which branch the pull
+// request goes into, and asks the user whenever gh cannot tell (not installed, not signed in, offline).
+const STAGING_BRANCH = 'develop';
+
+/** Asks before a merge, except in the product when `lookup`, a gh command that prints the base branch, says develop. */
+function checkMerge(lookup, dir, ctx) {
+  if (ctx.product && lookup && ctx.gh(dir, ...lookup) === STAGING_BRANCH) return null;
+  return ask(MERGE_REASON);
+}
+
+/** The value of the first option in `names` (-R x, -Rx, --repo x, --repo=x), or null when none is given. */
+function optionValue(args, names) {
+  for (let i = 0; i < args.length && args[i] !== '--'; i += 1) {
+    for (const name of names) {
+      if (args[i] === name) return args[i + 1] ?? null;
+      if (name.startsWith('--') ? args[i].startsWith(`${name}=`) : args[i].startsWith(name)) return args[i].slice(name.length).replace(/^=/, '');
+    }
+  }
+  return null;
+}
+
+function checkGh(args, dir, ctx) {
+  const a = scan(args, '-R --repo -X --method -H --header -f --field -F --raw-field -q --jq -t --template --input --hostname -b --body --body-file --subject --match-head-commit -A --author-email');
+  const [group, action, selector] = a.positional;
+  if (group === 'pr' && action === 'merge') {
+    const repo = optionValue(args, ['-R', '--repo']);
+    const lookup = ['pr', 'view', ...(repo ? [`--repo=${repo}`] : []), '--json', 'baseRefName', '--jq', '.baseRefName', ...(selector ? ['--', selector] : [])];
+    return checkMerge(lookup, dir, ctx);
+  }
+  const mergePath = group === 'api' && a.positional.find((p) => /\/pulls\/\d+\/merge\b/.test(p));
+  if (mergePath) {
+    const host = optionValue(args, ['--hostname']);
+    return checkMerge(['api', ...(host ? [`--hostname=${host}`] : []), mergePath.replace(/\/merge\b.*$/, ''), '--jq', '.base.ref'], dir, ctx);
+  }
+  if (ctx.product) return null; // engineers re-run workflows and manage the repository themselves
   if (group === 'run' && action === 'rerun') return deny('Re-running a failed workflow hides the failure. Send the link of the failed run to the engineering team instead.');
   if (group === 'workflow' && action === 'run') return deny('Starting workflows by hand is left to the engineering team.');
   if (group === 'repo' && ['delete', 'archive', 'rename', 'edit'].includes(action)) return deny('Changing the repository itself is left to the engineering team.');
@@ -615,7 +654,7 @@ function checkSimpleCommand(words, dir, ctx) {
   // In lower case: macOS and Windows find programs whatever the case, so GIT there runs git.
   const command = commandName(name).toLowerCase();
   if (command === 'git') return checkGit(args, dir, ctx);
-  if (command === 'gh') return checkGh(args, ctx.product);
+  if (command === 'gh') return checkGh(args, dir, ctx);
   if (command === 'eval') return decideBash(args.join(' '), ctx, dir);
   const nested = nestedShell(command, args);
   if (nested) return nested.decide(nested.text, ctx, dir);
@@ -791,7 +830,7 @@ function checkPowerShellCommand(words, dir, ctx) {
   const [name, ...args] = words;
   const command = commandName(name).toLowerCase();
   if (command === 'git') return checkGit(args, dir, ctx);
-  if (command === 'gh') return checkGh(args, ctx.product);
+  if (command === 'gh') return checkGh(args, dir, ctx);
   if (command === 'invoke-expression' || command === 'iex') {
     return decidePowerShell(args.filter((arg) => !/^-command$/i.test(arg)).join(' '), ctx, dir);
   }
@@ -885,20 +924,25 @@ function decideWrite(file, content, ctx) {
 // lib/settings.mjs registers the hook for the same tools.
 const GITHUB_TOOL = /^mcp__.+__(merge_pull_request|push_files|create_or_update_file|delete_file)$/;
 
-function checkGitHubTool(action, input, product) {
-  if (action === 'merge_pull_request') return ask(MERGE_REASON);
+function checkGitHubTool(action, input, ctx) {
+  if (action === 'merge_pull_request') {
+    const name = /^[\w.-]+$/;
+    const number = Number(input.pullNumber);
+    const known = name.test(String(input.owner)) && name.test(String(input.repo)) && Number.isInteger(number) && number > 0;
+    return checkMerge(known && ['api', `repos/${input.owner}/${input.repo}/pulls/${number}`, '--jq', '.base.ref'], ctx.cwd, ctx);
+  }
   // The other three commit straight to a branch on GitHub, as a push does.
   const branch = typeof input.branch === 'string' ? input.branch.trim().replace(/^refs\/heads\//, '') : '';
   if (!branch) return deny('Name the branch to write to: without one, GitHub writes to the default branch of the repository.');
   if (!PROTECTED_BRANCHES.has(branch)) return null;
-  return deny(product
+  return deny(ctx.product
     ? `Writing to ${branch} directly is not allowed: ${branch} changes only ${PRODUCT_ROUTES[branch]}.`
     : `Writing to ${branch} directly is not allowed: ${branch} changes through pull requests only. Write to a feature branch and open a pull request (open-pr).`);
 }
 
 function decide(tool, input, ctx) {
   const github = GITHUB_TOOL.exec(String(tool));
-  if (github) return checkGitHubTool(github[1], input, ctx.product);
+  if (github) return checkGitHubTool(github[1], input, ctx);
   if (ctx.product && tool !== 'Bash' && tool !== 'PowerShell') return null; // the edit tools neither push nor merge
   switch (tool) {
     case 'Bash':
