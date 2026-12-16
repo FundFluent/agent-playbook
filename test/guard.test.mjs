@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { chmodSync, existsSync } from 'node:fs';
 import path from 'node:path';
 import { before, describe, test } from 'node:test';
 
@@ -314,8 +314,25 @@ describe('the agent-playbook block', () => {
   });
 });
 
+// A stand-in for gh that answers where a pull request goes: 12 into develop, 13 into main, any other number
+// fails, as gh does for a pull request it cannot find. With no pull request named, it answers for the current
+// branch's, which goes into develop. It writes each call's arguments to GH_CALLS.
+const FAKE_GH = `#!${process.execPath}
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+fs.appendFileSync(process.env.GH_CALLS, JSON.stringify(args) + '\\n');
+const view = args[0] === 'pr' && args[1] === 'view';
+const target = view ? (args.includes('--') ? args[args.length - 1] : 'current') : (args.find((a) => /pulls\\/\\d+$/.test(a)) ?? '');
+const number = target === 'current' ? 12 : Number((target.match(/(\\d+)$/) ?? [])[1]);
+const base = { 12: 'develop', 13: 'main' }[number];
+if (!base) process.exit(1);
+console.log(base);
+`;
+
 describe('the product profile', () => {
   let product;
+  let env;
+  let calls;
   before(() => {
     product = initRepo(tempDir());
     write(product, 'src/page.txt', 'v1\n');
@@ -324,9 +341,15 @@ describe('the product profile', () => {
     git(product, 'commit', '-q', '-m', '[TEST] baseline');
     git(product, 'branch', 'develop');
     git(product, 'switch', '-q', '-c', 'feature/x');
+
+    const bin = tempDir();
+    write(bin, 'gh', FAKE_GH);
+    chmodSync(path.join(bin, 'gh'), 0o755);
+    calls = path.join(tempDir(), 'calls.jsonl');
+    env = { PATH: `${bin}${path.delimiter}${process.env.PATH}`, GH_CALLS: calls };
   });
 
-  const run = (command, tool = 'Bash') => runHook(product, tool, { command });
+  const run = (command, tool = 'Bash', options = { env }) => runHook(product, tool, { command }, options);
   const expectProduct = (expected, commands, tool) => {
     for (const command of commands) assert.equal(run(command, tool).permissionDecision, expected, command);
   };
@@ -355,15 +378,36 @@ describe('the product profile', () => {
     }
   });
 
-  test('asks before a pull request is merged, since a merge into main deploys production', () => {
-    expectProduct('ask', ['gh pr merge 12 --merge', 'gh -R owner/name pr merge 12', 'gh api -X PUT repos/owner/name/pulls/12/merge', 'bash -c "gh pr merge 12"']);
-    expectProduct('ask', ['gh pr merge 12 --merge'], 'PowerShell');
+  test('asks before a pull request is merged into main, since that deploys production', () => {
+    expectProduct('ask', ['gh pr merge 13 --merge', 'gh -R owner/name pr merge 13', 'gh api -X PUT repos/owner/name/pulls/13/merge', 'bash -c "gh pr merge 13"']);
+    expectProduct('ask', ['gh pr merge 13 --merge'], 'PowerShell');
+    expectProduct('ask', ['gh pr merge 12 && gh pr merge 13'], 'Bash');
     expectProduct('deny', ['gh pr merge 12 --merge && git push --force'], 'Bash');
   });
 
-  test('asks before a GitHub MCP merge, and denies its writes to main or develop', () => {
-    const github = (name, input) => runHook(product, `mcp__github__${name}`, { owner: 'owner', repo: 'name', ...input });
-    assert.equal(github('merge_pull_request', { pullNumber: 12 }).permissionDecision, 'ask');
+  test('asks when GitHub cannot say where the pull request goes', () => {
+    expectProduct('ask', ['gh pr merge 14', 'gh api -X PUT repos/owner/name/pulls/14/merge']);
+    const noGh = { env: { PATH: tempDir(), GH_CALLS: calls } };
+    assert.equal(run('gh pr merge 12', 'Bash', noGh).permissionDecision, 'ask', 'gh not installed');
+  });
+
+  test('merges a pull request into develop without a question, since that only updates staging', { skip: process.platform === 'win32' && 'the stand-in for gh is a script, which Windows does not run without a shell' }, () => {
+    expectProduct('allow', [
+      'gh pr merge 12 --merge', 'gh pr merge --merge --match-head-commit abc123 --subject x 12', 'gh pr merge', 'bash -c "gh pr merge 12"',
+      'gh -R owner/name pr merge 12', 'gh pr merge https://github.com/owner/name/pull/12', 'gh api -X PUT repos/owner/name/pulls/12/merge',
+    ]);
+    expectProduct('allow', ['gh pr merge 12 --merge'], 'PowerShell');
+    const asked = read(path.dirname(calls), path.basename(calls)).trim().split('\n').map((line) => JSON.parse(line));
+    assert.ok(asked.some((args) => args.includes('--repo=owner/name') && args.at(-1) === '12'), 'passes the repository on to gh');
+    const merge = runHook(product, 'mcp__github__merge_pull_request', { owner: 'owner', repo: 'name', pullNumber: 12 }, { env });
+    assert.equal(merge.permissionDecision, 'allow');
+  });
+
+  test('asks before a GitHub MCP merge into main, and denies its writes to main or develop', () => {
+    const github = (name, input) => runHook(product, `mcp__github__${name}`, { owner: 'owner', repo: 'name', ...input }, { env });
+    assert.equal(github('merge_pull_request', { pullNumber: 13 }).permissionDecision, 'ask');
+    assert.equal(github('merge_pull_request', { pullNumber: 14 }).permissionDecision, 'ask');
+    assert.equal(github('merge_pull_request', { owner: 'owner/../x', pullNumber: 12 }).permissionDecision, 'ask', 'an owner that is not a name');
     for (const [branch, procedure] of [['develop', /ship-to-staging/], ['main', /release, hotfix/]]) {
       const result = github('push_files', { branch, files: [{ path: 'src/page.txt', content: 'v2\n' }], message: 'x' });
       assert.equal(result.permissionDecision, 'deny', branch);
