@@ -387,10 +387,20 @@ function parseShell(source) {
         while (i < source.length && source[i] !== '\n') i += 1;
       } else if (c === '\n') {
         endCommand(';');
-        i = skipHeredocs(source, i + 1, heredocs.splice(0), (body) => {
-          // Read as text in double quotes, in which a " stands for itself.
-          commands.push(...parseShell(`: "${body.replace(/"/g, '\\"')}"`), { op: ';' });
-        });
+        i += 1;
+        for (const { delimiter, expands } of heredocs.splice(0)) {
+          const { end, next } = heredocEnd(source, i, delimiter);
+          // The shell runs the substitutions in a body whose delimiter is not quoted. The rest is text.
+          while (expands && i < end) {
+            if (source[i] === '\\') i += 2;
+            else if (source.startsWith('$(', i)) substitute('$(');
+            else if (source[i] === '`') substitute('`');
+            else i += 1;
+          }
+          word = '';
+          inWord = false;
+          i = next;
+        }
       } else if (c === '>' || c === '<' || (c === '&' && source[i + 1] === '>')) {
         if (inWord && /^\d+$/.test(word)) {
           word = '';
@@ -439,23 +449,17 @@ function parseShell(source) {
   return commands;
 }
 
-/** Goes past the bodies of these heredocs, and hands the ones the shell expands to `expand`. */
-function skipHeredocs(source, start, heredocs, expand) {
+/** Where the body of a heredoc that starts at `start` ends, and where the line after its delimiter starts. */
+function heredocEnd(source, start, delimiter) {
   let i = start;
-  for (const { delimiter, expands } of heredocs) {
-    const from = i;
-    let to = i;
-    while (i < source.length) {
-      const end = source.indexOf('\n', i);
-      const line = source.slice(i, end === -1 ? source.length : end);
-      to = i;
-      i = end === -1 ? source.length : end + 1;
-      if (line.replace(/^\t+/, '') === delimiter) break;
-    }
-    const body = source.slice(from, to);
-    if (expands && /\$\(|`/.test(body)) expand(body);
+  while (i < source.length) {
+    const newline = source.indexOf('\n', i);
+    const stop = newline === -1 ? source.length : newline;
+    const next = Math.min(stop + 1, source.length);
+    if (source.slice(i, stop).replace(/^\t+/, '') === delimiter) return { end: i, next };
+    i = next;
   }
-  return i;
+  return { end: source.length, next: source.length };
 }
 
 /**
@@ -478,8 +482,9 @@ function unwrap(raw) {
       i += 1;
       continue;
     }
-    const wrapper = WRAPPERS[commandName(raw[i]).toLowerCase()];
-    if (!wrapper) break;
+    const program = commandName(raw[i]).toLowerCase();
+    if (!Object.hasOwn(WRAPPERS, program)) break;
+    const wrapper = WRAPPERS[program];
     i += 1;
     const takesValue = (wrapper.values ?? '').split(' ');
     while (i < raw.length && raw[i].startsWith('-')) {

@@ -304,7 +304,7 @@ describe('in the product', () => {
 
   test('a heredoc the shell expands runs what is in its substitutions', { skip: NO_FAKE_GH }, async () => {
     await inProduct('ask', ['cat <<EOF\n$(gh pr merge 13)\nEOF', 'cat > notes.md <<EOF\nsee "this" `gh pr merge 13`\nEOF\necho done']);
-    await inProduct('allow', ["cat <<'EOF'\n$(gh pr merge 13)\nEOF", 'cat <<\\EOF\n`gh pr merge 13`\nEOF', 'cat <<EOF\nrun gh pr merge 13 by hand\nEOF\ngh pr merge 12', 'cat <<EOF\nan escaped \\`gh pr merge 13\\`\nEOF']);
+    await inProduct('allow', ["cat <<'EOF'\n$(gh pr merge 13)\nEOF", 'cat <<\\EOF\n`gh pr merge 13`\nEOF', 'cat <<EOF\nrun gh pr merge 13 by hand\nEOF\ngh pr merge 12', 'cat <<EOF\nan escaped \\`gh pr merge 13\\`\nEOF', 'cat <<EOF\n{"a": "say \\"$(date)\\"", "b": "gh pr merge 13"}\nEOF\ngh pr merge 12', 'cat <<EOF; gh pr merge 12\nit\'s $(date)\nEOF']);
   });
 
   test('a guard that fails asks before a merge, since that could be a release', { skip: NO_FAKE_GH }, async () => {
