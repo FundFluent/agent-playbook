@@ -42,4 +42,4 @@ description: Commit the user's prototype changes, push the branch and open a pul
    - it works in the local preview (the preview procedure);
    - the pull request contains only this change;
    - the screenshots are in.
-   Merge only when the user asks, with `gh pr merge --merge`.
+   Merge only when the user asks, with `gh pr merge --merge`. An engineer may have told you that their own pull requests here can be merged without asking: for them, merge once the checks pass.

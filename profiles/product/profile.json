@@ -1,5 +1,6 @@
 {
   "description": "The live product, built by the engineering team from tickets and prototype pull requests.",
+  "options": ["staging-branch", "production-branch", "prototype-repository"],
   "skills": ["pick-up-ticket", "port-from-prototype", "ship-to-staging", "release", "hotfix", "mirror-to-prototype"],
   "files": [
     { "from": "hooks/agent-playbook-guard.mjs", "to": ".claude/hooks/agent-playbook-guard.mjs" }

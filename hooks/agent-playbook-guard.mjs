@@ -5,9 +5,11 @@
 // the installer overwrites it, and the playbook check fails when it changes.
 //
 // Claude Code passes the tool call it is about to make on stdin. The guard denies calls that could lose
-// work or skip the review flow, and asks before a pull request is merged. In a repository installed with
-// the product profile it checks pushes and merges only: no force pushes, no pushes to main or develop,
-// and a question before a pull request is merged into any branch but develop.
+// work or skip the review flow. In a repository installed with the product profile it checks pushes and
+// merges only: no force pushes, no pushes to the production or the staging branch, and a question before
+// a pull request is merged, unless it goes into the staging branch or belongs to the prototype. A
+// prototype's own pull requests merge without a question: it holds invented data, so the one merge that
+// needs the user's word is a release of the product.
 //
 // It reads Bash and PowerShell commands (Claude Code runs PowerShell on Windows), and the tools of a
 // GitHub MCP server that merge a pull request or write to a branch. It reads command text, so it stops
@@ -20,7 +22,22 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const PROTECTED_BRANCHES = new Set(['main', 'develop']);
+// A prototype always works on these two. The product names its own when it is installed; the lock records them.
+const DEFAULT_BRANCHES = { staging: 'develop', production: 'main' };
+// Environment variables that change which repository gh acts on. The guard follows GH_REPO; with one of the
+// others in play it cannot tell.
+const REDIRECTING = ['GH_HOST', 'GIT_DIR', 'GIT_WORK_TREE'];
+const NAMES_VARIABLE = /^(GH_REPO|GH_HOST|GIT_DIR|GIT_WORK_TREE)(\+?=|$)/;
+const PS_NAMES_VARIABLE = /(^|[:$])(GH_REPO|GH_HOST|GIT_DIR|GIT_WORK_TREE)\b/i;
+const redirects = (name, value) => REDIRECTING.includes(name) && value !== '' && !(name === 'GH_HOST' && value === 'github.com');
+// What GH_REPO counts as when the guard cannot tell what gh will find in it.
+const AMBIGUOUS = '?';
+// Shell words that make what runs depend on something the guard does not work out: conditions, loops,
+// functions and groups.
+const FLOW = new Set(['!', '{', '}', 'if', 'then', 'else', 'elif', 'fi', 'do', 'done', 'while', 'until', 'for', 'case', 'esac', 'select', 'function', 'coproc']);
+// Builtins that move the shell or run text the guard has not read, and builtins that can set a variable.
+const UNREAD = new Set(['pushd', 'popd', 'eval', 'source', '.']);
+const SETTERS = new Set(['export', 'declare', 'typeset', 'local', 'readonly', 'read', 'printf', 'mapfile', 'readarray', 'getopts', 'for', 'select']);
 const BEGIN = '<!-- agent-playbook:begin -->';
 const END = '<!-- agent-playbook:end -->';
 const LOCK_FILE = '.agent-playbook.lock';
@@ -31,7 +48,37 @@ const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh']);
 const INTERPRETERS = new Set(['node', 'python', 'python3', 'py', 'perl', 'ruby', 'deno', 'bun']);
 const REMOVERS = new Set(['rm', 'rmdir', 'unlink', 'shred', 'mv']);
 const WRITERS = new Set(['cp', 'tee', 'truncate', 'touch', 'chmod', 'chown', 'ln', 'install', 'rsync', 'dd', 'patch']);
-const PREFIXES = new Set(['{', '}', '!', 'if', 'then', 'else', 'elif', 'fi', 'do', 'done', 'while', 'until', 'time', 'nohup', 'sudo', 'command', 'builtin', 'exec', 'nice']);
+const KEYWORDS = new Set(['{', '}', '!', 'if', 'then', 'else', 'elif', 'fi', 'do', 'done', 'while', 'until', 'function', 'coproc']);
+// Programs that run the command after them. `values` lists their options that take one, and `operands`
+// how many arguments of their own come before that command. The shell runs the ones marked `inShell`
+// itself; `zshOnly`, only zsh knows it. `alters` marks one that gives the command another environment, `optionsAlter` one that can when
+// it has options, and `partial` one that adds arguments to it.
+const WRAPPERS = {
+  time: { values: '-f --format -o --output', inShell: true },
+  command: { inShell: true },
+  builtin: { inShell: true },
+  noglob: { inShell: true, zshOnly: true },
+  nocorrect: { inShell: true, zshOnly: true },
+  exec: { values: '-a', inShell: true, optionsAlter: true },
+  nohup: {},
+  setsid: {},
+  unbuffer: {},
+  script: { operands: 1 },
+  watch: { values: '-n --interval' },
+  flock: { values: '-w --timeout -E --conflict-exit-code', operands: 1 },
+  arch: { values: '-arch -d -e', optionsAlter: true },
+  nice: { values: '-n --adjustment' },
+  timeout: { values: '-k --kill-after -s --signal', operands: 1 },
+  gtimeout: { values: '-k --kill-after -s --signal', operands: 1 },
+  stdbuf: { values: '-i --input -o --output -e --error' },
+  caffeinate: { values: '-t -w' },
+  env: { values: '-u --unset -C --chdir -S --split-string -P', optionsAlter: true },
+  sudo: { values: '-u --user -g --group -h --host -p --prompt -C --close-from -D --chdir -r --role -t --type -T --command-timeout -U --other-user', alters: true },
+  doas: { values: '-u -C', alters: true },
+  xargs: { values: '-a --arg-file -d --delimiter -E -I -J -L --max-lines -n --max-args -P --max-procs -R -S -s --max-chars', partial: true },
+};
+// Commands that only print the words after them, or loop over them: a gh among those runs nothing.
+const PRINTERS = new Set(['echo', 'printf', 'print', 'say', 'man', 'for', 'case', 'select', 'write-output', 'write-host']);
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 // PowerShell cmdlets and their aliases, lower case. Moving or renaming a file takes it away, like removing it.
 const PS_REMOVERS = new Set(['remove-item', 'rm', 'del', 'erase', 'rd', 'rmdir', 'ri', 'move-item', 'mv', 'move', 'mi', 'rename-item', 'ren', 'rni']);
@@ -45,6 +92,8 @@ const NO_VERIFY = 'Skipping the repository\'s hooks with --no-verify is not allo
 const deny = (reason) => ({ decision: 'deny', reason });
 const ask = (reason) => ({ decision: 'ask', reason });
 const toLF = (text) => text.replace(/\r\n/g, '\n');
+/** Text the shell would still fill in or expand, so not what the command ends up with. */
+const unexpanded = (text) => /[$`*?[\]{}]/.test(text) || text.startsWith('~');
 const expandHome = (p) => (p === '~' ? os.homedir() : p.startsWith('~/') ? path.join(os.homedir(), p.slice(2)) : p);
 
 /**
@@ -94,19 +143,56 @@ function relativeToProject(abs, project) {
   return rel.split(path.sep).join('/');
 }
 
+/**
+ * owner/name in lower case, since GitHub ignores case there, from the ways a repository on github.com gets
+ * written: owner/name, github.com/owner/name, or an https or ssh address, with or without .git. Null for
+ * anything else, such as a path on this computer or another host.
+ */
+function repositoryName(text) {
+  const address = String(text ?? '').trim();
+  if (address === '' || /^([./~\\]|[a-z]:[\\/]|file:)/i.test(address)) return null;
+  const parts = address.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').replace(/^[^/@]*@/, '').replace(/\/+$/, '').replace(/\.git$/i, '').split(/[/:]+/).filter(Boolean);
+  let host = null;
+  if (parts.length === 4 && /^\d+$/.test(parts[1])) [host] = parts.splice(0, 2); // a port, as in ssh://git@github.com:22/owner/name
+  else if (parts.length === 3) host = parts.shift();
+  if (parts.length !== 2 || (host !== null && !/^(www\.)?github\.com$/i.test(host))) return null;
+  const [owner, name] = parts;
+  const word = /^[\w.-]+$/;
+  return word.test(owner) && word.test(name) && !/^\.+$/.test(name) ? `${owner}/${name}`.toLowerCase() : null;
+}
+
 function readLock(project) {
   const owned = new Set();
   const blocks = new Set(DEFAULT_BLOCK_FILES);
-  let profile = null;
+  const recorded = new Map();
+  let contradicts = false;
   for (const line of (readText(path.join(project, LOCK_FILE)) ?? '').split(/\r?\n/)) {
     const [kind, value, ...rest] = line.trim().split(/\s+/);
-    if (kind === 'profile') profile = value;
     if (kind === 'file') owned.add(rest.join(' '));
-    if (kind === 'block') blocks.add(rest.join(' '));
+    else if (kind === 'block') blocks.add(rest.join(' '));
+    else if (value !== undefined && !kind.startsWith('#')) {
+      contradicts ||= recorded.has(kind) && recorded.get(kind) !== value;
+      recorded.set(kind, value);
+    }
   }
   // Engineers build the product: they edit workflows and discard work as part of the job, so there only
-  // pushes and merges are checked. With no lock to say which profile this is, every rule applies.
-  return { owned, blocks, product: profile === 'product' };
+  // pushes and merges are checked. With no lock to say which profile this is, every rule applies; and so it
+  // does when the lock says two things at once, as a merge conflict resolved by keeping both sides leaves it.
+  const profile = contradicts ? null : recorded.get('profile');
+  const product = profile === 'product';
+  const staging = (product && recorded.get('staging-branch')) || DEFAULT_BRANCHES.staging;
+  const production = (product && recorded.get('production-branch')) || DEFAULT_BRANCHES.production;
+  return {
+    owned,
+    blocks,
+    product,
+    prototype: profile === 'prototype',
+    staging,
+    production,
+    protectedBranches: new Set([production, staging]),
+    // The prototype this product is designed in, named when the playbook was installed.
+    prototypeRepository: product ? repositoryName(recorded.get('prototype-repository')) : null,
+  };
 }
 
 class Context {
@@ -114,6 +200,10 @@ class Context {
     this.project = project;
     this.cwd = cwd;
     Object.assign(this, readLock(project));
+    // Claude Code hands its own environment to the commands it runs. gh acts on the repository GH_REPO
+    // names instead of the folder's; with one of the others set, the guard cannot tell what gh acts on.
+    this.envRepository = process.env.GH_REPO || undefined;
+    this.envRedirects = REDIRECTING.some((name) => redirects(name, process.env[name] ?? ''));
     this.results = new Map();
   }
 
@@ -122,12 +212,12 @@ class Context {
   }
 
   /** Output of a command, or null when it fails. Cached for the length of one hook call. */
-  run(program, dir, args, timeout) {
-    const key = [program, dir, ...args].join('\0');
+  run(program, dir, args, timeout, env = {}) {
+    const key = [program, dir, ...args, ...Object.entries(env).flat()].join('\0');
     if (!this.results.has(key)) {
       let output = null;
       try {
-        output = execFileSync(program, args, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout }).trim();
+        output = execFileSync(program, args, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout, env: { ...process.env, ...env } }).trim();
       } catch {
         output = null;
       }
@@ -140,9 +230,44 @@ class Context {
     return this.run('git', dir, args, 5000);
   }
 
-  /** gh answers from GitHub, so it gets longer than git. */
-  gh(dir, ...args) {
-    return this.run('gh', dir, args, 10000);
+  /**
+   * gh answers from GitHub, so it gets longer than git. It runs with GH_REPO as the command would have
+   * it: `repository`, or empty, which gh reads as not set.
+   */
+  gh(dir, args, repository) {
+    return this.run('gh', dir, args, 10000, { GH_REPO: repository && repository !== AMBIGUOUS ? repository : '' });
+  }
+
+  /** owner/name of the repository on github.com at a remote's address, also when ssh knows GitHub by another name. */
+  repositoryAt(address) {
+    const plain = repositoryName(address);
+    if (plain !== null) return plain;
+    const [, host, name] = /^(?:ssh:\/\/)?(?:[^/@:]+@)?([A-Za-z0-9][\w.-]*)[:/]([^/:]+\/[^/:]+)$/.exec(address ?? '') ?? [];
+    if (host === undefined || !/^hostname (?:ssh\.)?github\.com$/im.test(this.run('ssh', this.project, ['-G', host], 5000) ?? '')) return null;
+    return repositoryName(name);
+  }
+
+  /** owner/name of this project on github.com, read from its origin remote; null when it has none there. */
+  identity() {
+    return this.repositoryAt(this.git(this.project, 'remote', 'get-url', 'origin'));
+  }
+
+  /**
+   * owner/name of the repository gh acts on when a command in `dir` names none, worked out as gh does when
+   * it has nobody to ask: the remote that `gh repo set-default` marked, or else the only remote. Null when
+   * gh would choose among several by rules of its own, or when the folder is no clone of a repository on
+   * github.com.
+   */
+  implicitRepository(dir) {
+    const names = (this.git(dir, 'remote') ?? '').split(/\r?\n/).filter(Boolean);
+    const address = (name) => this.git(dir, 'remote', 'get-url', name);
+    const marked = names.map((name) => [name, this.git(dir, 'config', '--get', `remote.${name}.gh-resolved`)]).filter(([, value]) => value);
+    if (names.length === 0 || marked.length > 1) return null;
+    if (marked.length === 0) return names.length === 1 ? this.repositoryAt(address(names[0])) : null;
+    const [[name, value]] = marked;
+    // "base" marks the remote itself. Any other value names a repository on that remote's host.
+    const marker = this.repositoryAt(address(name));
+    return value === 'base' || marker === null ? marker : repositoryName(value);
   }
 
   /** Git rules apply to this project's repository only, including its worktrees. */
@@ -168,150 +293,223 @@ class Context {
 // Reading shell commands
 
 /**
- * Splits a command line into simple commands, each { words, redirects } with quotes removed. Handles
- * quoting, comments, heredocs, redirections and the separators ; & && | || ( ) ` and newline. It does
- * not expand variables, globs or aliases.
+ * Splits a command line into its simple commands, each { words, redirects, cut } with quotes removed, and
+ * between them the operators that joined them, each { op }: ; (also for a newline) && || | & ( (( and ).
+ * A command substitution, $( ) or ` `, also inside double quotes, comes out as its own commands between a
+ * ( and a ), ahead of the command it is part of, whose word keeps the text as written. `cut` marks a
+ * command that a ( ended, as in `diff <(ls a) <(ls b)`: part of it is missing. Handles quoting, comments,
+ * heredocs and redirections. It does not expand variables, globs or aliases.
  */
 function parseShell(source) {
   const commands = [];
-  const heredocs = [];
-  let words = [];
-  let redirects = [];
-  let word = '';
-  let inWord = false;
-  let target = null; // what the next word is: 'out' (file written), 'in' (file read) or 'heredoc' (delimiter)
-
-  const endWord = () => {
-    if (!inWord) return;
-    if (target === 'out') redirects.push(word);
-    else if (target === 'heredoc') heredocs.push(word);
-    else if (target !== 'in') words.push(word);
-    word = '';
-    inWord = false;
-    target = null;
-  };
-  const endCommand = () => {
-    endWord();
-    target = null;
-    if (words.length > 0 || redirects.length > 0) commands.push({ words, redirects });
-    words = [];
-    redirects = [];
-  };
-
   let i = 0;
-  while (i < source.length) {
-    const c = source[i];
-    if (c === "'") {
-      const close = source.indexOf("'", i + 1);
-      const stop = close === -1 ? source.length : close;
-      word += source.slice(i + 1, stop);
-      inWord = true;
-      i = stop + 1;
-    } else if (c === '"') {
-      i += 1;
-      while (i < source.length && source[i] !== '"') {
-        if (source[i] === '\\' && '"\\$`\n'.includes(source[i + 1] ?? '')) {
-          if (source[i + 1] !== '\n') word += source[i + 1];
-          i += 2;
-        } else {
-          word += source[i];
-          i += 1;
-        }
-      }
-      inWord = true;
-      i += 1;
-    } else if (c === '\\') {
-      if (source[i + 1] !== '\n') {
-        word += source[i + 1] ?? '';
-        inWord = true;
-      }
-      i += 2;
-    } else if (c === ' ' || c === '\t') {
+
+  /** Reads commands up to `closer`, the ) or ` that ends a substitution, or to the end of the text. */
+  const read = (closer) => {
+    const heredocs = [];
+    let words = [];
+    let redirects = [];
+    let word = '';
+    let inWord = false;
+    let quoted = false; // whether any of the word was quoted
+    let target = null; // what the next word is: 'out' (file written), 'in' (file read) or 'heredoc' (delimiter)
+    let depth = 0; // how many ( opened in here are still open
+
+    const endWord = () => {
+      if (!inWord) return;
+      if (target === 'out') redirects.push(word);
+      else if (target === 'heredoc') heredocs.push({ delimiter: word, expands: !quoted });
+      else if (target !== 'in') words.push(word);
+      word = '';
+      inWord = false;
+      quoted = false;
+      target = null;
+    };
+    const endCommand = (op) => {
       endWord();
-      i += 1;
-    } else if (c === '#' && !inWord) {
-      while (i < source.length && source[i] !== '\n') i += 1;
-    } else if (c === '\n') {
-      endCommand();
-      i = skipHeredocs(source, i + 1, heredocs.splice(0));
-    } else if (c === '>' || c === '<' || (c === '&' && source[i + 1] === '>')) {
-      if (inWord && /^\d+$/.test(word)) {
-        word = '';
-        inWord = false;
-      } else {
-        endWord();
-      }
-      if (source.startsWith('<<<', i)) {
-        target = 'in';
-        i += 3;
-        continue;
-      }
-      if (source.startsWith('<<', i)) {
-        target = 'heredoc';
-        i += source[i + 2] === '-' ? 3 : 2;
-        continue;
-      }
-      const output = c !== '<';
-      i += c === '&' ? 2 : 1;
-      if (source[i] === '>' || source[i] === '|') i += 1;
-      if (source[i] === '&') {
-        // Duplicates a descriptor, as in 2>&1: no file involved.
-        i += 1;
-        while (i < source.length && /[\d-]/.test(source[i])) i += 1;
-        continue;
-      }
-      target = output ? 'out' : 'in';
-    } else if (';&|()`'.includes(c)) {
-      endCommand();
-      i += 1;
-    } else {
-      word += c;
+      target = null;
+      if (words.length > 0 || redirects.length > 0) commands.push({ words, redirects, cut: op === '(' || op === '((' });
+      if (op) commands.push({ op });
+      words = [];
+      redirects = [];
+    };
+    const substitute = (opening) => {
+      const start = i;
+      i += opening.length;
+      commands.push({ op: '(' });
+      read(opening === '`' ? '`' : ')');
+      commands.push({ op: ')' });
+      word += source.slice(start, i);
       inWord = true;
-      i += 1;
+    };
+
+    while (i < source.length) {
+      const c = source[i];
+      if (c === closer && depth === 0) break;
+      if (c === "'" || c === '"' || c === '\\') quoted = true;
+      if (c === "'") {
+        const close = source.indexOf("'", i + 1);
+        const stop = close === -1 ? source.length : close;
+        word += source.slice(i + 1, stop);
+        inWord = true;
+        i = stop + 1;
+      } else if (c === '"') {
+        i += 1;
+        while (i < source.length && source[i] !== '"') {
+          if (source[i] === '\\' && '"\\$`\n'.includes(source[i + 1] ?? '')) {
+            if (source[i + 1] !== '\n') word += source[i + 1] ?? '';
+            i += 2;
+          } else if (source.startsWith('$(', i)) {
+            substitute('$(');
+          } else if (source[i] === '`') {
+            substitute('`');
+          } else {
+            word += source[i];
+            i += 1;
+          }
+        }
+        inWord = true;
+        i += 1;
+      } else if (c === '\\') {
+        if (source[i + 1] !== '\n') {
+          word += source[i + 1] ?? '';
+          inWord = true;
+        }
+        i += 2;
+      } else if (source.startsWith('$(', i)) {
+        substitute('$(');
+      } else if (c === '`') {
+        substitute('`');
+      } else if (c === ' ' || c === '\t') {
+        endWord();
+        i += 1;
+      } else if (c === '#' && !inWord) {
+        while (i < source.length && source[i] !== '\n') i += 1;
+      } else if (c === '\n') {
+        endCommand(';');
+        i = skipHeredocs(source, i + 1, heredocs.splice(0), (body) => {
+          // Read as text in double quotes, in which a " stands for itself.
+          commands.push(...parseShell(`: "${body.replace(/"/g, '\\"')}"`), { op: ';' });
+        });
+      } else if (c === '>' || c === '<' || (c === '&' && source[i + 1] === '>')) {
+        if (inWord && /^\d+$/.test(word)) {
+          word = '';
+          inWord = false;
+        } else {
+          endWord();
+        }
+        if (source.startsWith('<<<', i)) {
+          target = 'in';
+          i += 3;
+          continue;
+        }
+        if (source.startsWith('<<', i)) {
+          target = 'heredoc';
+          i += source[i + 2] === '-' ? 3 : 2;
+          continue;
+        }
+        const output = c !== '<';
+        i += c === '&' ? 2 : 1;
+        if (source[i] === '>' || source[i] === '|') i += 1;
+        if (source[i] === '&') {
+          // Duplicates a descriptor, as in 2>&1: no file involved.
+          i += 1;
+          while (i < source.length && /[\d-]/.test(source[i])) i += 1;
+          continue;
+        }
+        target = output ? 'out' : 'in';
+      } else if (';&|()'.includes(c)) {
+        const pair = source.slice(i, i + 2);
+        const joined = pair === '&&' || pair === '||' || pair === '((';
+        endCommand(joined ? pair : c);
+        if (c === '(') depth += joined ? 2 : 1;
+        if (c === ')') depth = Math.max(0, depth - 1);
+        i += joined || pair === '|&' ? 2 : 1; // |& pipes the errors along too
+      } else {
+        word += c;
+        inWord = true;
+        i += 1;
+      }
     }
-  }
-  endCommand();
+    endCommand();
+    i += 1; // past the closer
+  };
+
+  read(null);
   return commands;
 }
 
-function skipHeredocs(source, start, delimiters) {
+/** Goes past the bodies of these heredocs, and hands the ones the shell expands to `expand`. */
+function skipHeredocs(source, start, heredocs, expand) {
   let i = start;
-  for (const delimiter of delimiters) {
+  for (const { delimiter, expands } of heredocs) {
+    const from = i;
+    let to = i;
     while (i < source.length) {
       const end = source.indexOf('\n', i);
       const line = source.slice(i, end === -1 ? source.length : end);
+      to = i;
       i = end === -1 ? source.length : end + 1;
       if (line.replace(/^\t+/, '') === delimiter) break;
     }
+    const body = source.slice(from, to);
+    if (expands && /\$\(|`/.test(body)) expand(body);
   }
   return i;
 }
 
-/** Drops what runs before the real command: keywords, sudo, env and VAR=value assignments. */
-function stripPrefixes(words) {
+/**
+ * The command behind what runs it: keywords, VAR=value assignments, and programs such as sudo, timeout and
+ * xargs that start another one. Returns `words`, the command itself; `assigned`, the assignments in front
+ * of it; `inShell`, whether the shell runs it itself, so that a cd there moves the shell; `doubtful`,
+ * whether some shells do not run it at all; `altered`, whether what is in front may change its folder or
+ * environment; and `partial`, whether it adds arguments.
+ */
+function unwrap(raw) {
+  const run = { assigned: [], inShell: true, doubtful: false, altered: false, partial: false };
   let i = 0;
-  while (i < words.length) {
-    if (PREFIXES.has(words[i]) || ASSIGNMENT.test(words[i])) {
-      i += 1;
-    } else if (words[i] === 'env') {
-      i += 1;
-      while (i < words.length && (words[i].startsWith('-') || ASSIGNMENT.test(words[i]))) i += 1;
-    } else {
-      break;
+  while (i < raw.length) {
+    if (KEYWORDS.has(raw[i])) {
+      i += raw[i] === 'function' ? 2 : 1; // with the name after it
+      continue;
     }
+    if (ASSIGNMENT.test(raw[i])) {
+      run.assigned.push(raw[i]);
+      i += 1;
+      continue;
+    }
+    const wrapper = WRAPPERS[commandName(raw[i]).toLowerCase()];
+    if (!wrapper) break;
+    i += 1;
+    const takesValue = (wrapper.values ?? '').split(' ');
+    while (i < raw.length && raw[i].startsWith('-')) {
+      if (wrapper.optionsAlter) run.altered = true;
+      if (raw[i] === '--') {
+        i += 1;
+        break;
+      }
+      i += takesValue.includes(raw[i]) ? 2 : 1;
+    }
+    i += wrapper.operands ?? 0;
+    run.inShell &&= Boolean(wrapper.inShell);
+    run.doubtful ||= Boolean(wrapper.zshOnly);
+    run.altered ||= Boolean(wrapper.alters);
+    run.partial ||= Boolean(wrapper.partial);
   }
-  return words.slice(i);
+  return { words: raw.slice(i), ...run };
 }
 
 /**
  * Splits git-style arguments into options and positionals. `valueOptions` lists options whose value is
  * the next word unless attached (-mMSG, --message=MSG); `attachedOnly` lists short options whose value can
- * only be attached (-Skeyid). Short options may be clustered, as in -am.
+ * only be attached (-Skeyid). Short options may be clustered, as in -am. `seen` holds every option given,
+ * and `values(...names)` every value given to those options, in order.
  */
 function scan(args, valueOptions = '', attachedOnly = '') {
   const takesValue = new Set(valueOptions.split(/\s+/).filter(Boolean));
   const takesAttached = new Set(attachedOnly.split(/\s+/).filter(Boolean));
   const seen = new Set();
+  const given = [];
   const positional = [];
   let pathspec = null;
   for (let i = 0; i < args.length; i += 1) {
@@ -323,13 +521,16 @@ function scan(args, valueOptions = '', attachedOnly = '') {
     } else if (arg.startsWith('--')) {
       const name = arg.split('=')[0];
       seen.add(name);
-      if (takesValue.has(name) && !arg.includes('=')) i += 1;
+      if (!takesValue.has(name)) continue;
+      if (arg.includes('=')) given.push([name, arg.slice(name.length + 1)]);
+      else given.push([name, args[i += 1] ?? '']);
     } else if (arg.startsWith('-') && arg.length > 1) {
       for (let j = 1; j < arg.length; j += 1) {
         const flag = `-${arg[j]}`;
         seen.add(flag);
         if (takesValue.has(flag)) {
-          if (j === arg.length - 1) i += 1;
+          if (j === arg.length - 1) given.push([flag, args[i += 1] ?? '']);
+          else given.push([flag, arg.slice(j + 1).replace(/^=/, '')]);
           break;
         }
         if (takesAttached.has(flag)) break;
@@ -338,7 +539,13 @@ function scan(args, valueOptions = '', attachedOnly = '') {
       positional.push(arg);
     }
   }
-  return { has: (...names) => names.some((name) => seen.has(name)), positional, pathspec: pathspec ?? [] };
+  return {
+    has: (...names) => names.some((name) => seen.has(name)),
+    values: (...names) => given.filter(([name]) => names.includes(name)).map(([, value]) => value),
+    seen,
+    positional,
+    pathspec: pathspec ?? [],
+  };
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -380,7 +587,11 @@ function globToRegExp(glob) {
       source += c.replace(/[.+^${}()|\\]/g, '\\$&');
     }
   }
-  return new RegExp(`^${source}$`);
+  try {
+    return new RegExp(`^${source}$`);
+  } catch {
+    return /(?!)/; // a class such as [z-a], which matches nothing in a shell either
+  }
 }
 
 /**
@@ -468,13 +679,13 @@ function discardsWork(sub, args, repo) {
   }
 }
 
-/** How main and develop change in the product, named by the procedures that open those pull requests. */
-const PRODUCT_ROUTES = {
-  develop: 'through pull requests from feature branches (ship-to-staging)',
-  main: 'through release and hotfix pull requests (release, hotfix)',
-};
+/** How the product's two branches change, named by the procedures that open those pull requests. */
+const productRoute = (branch, ctx) => (branch === ctx.production
+  ? 'through release and hotfix pull requests (release, hotfix)'
+  : 'through pull requests from feature branches (ship-to-staging)');
 
-function checkPush(args, branch, product) {
+function checkPush(args, branch, ctx) {
+  const { product } = ctx;
   const a = scan(args, '--repo --receive-pack --exec -o --push-option');
   const [, ...refspecs] = a.positional;
   if (a.has('-f', '--force', '--force-with-lease', '--force-if-includes') || refspecs.some((spec) => spec.startsWith('+'))) {
@@ -482,8 +693,8 @@ function checkPush(args, branch, product) {
     return deny(`Force-pushing replaces history on GitHub, and other people's work can be lost. Push new commits instead; ${instead}.`);
   }
   if (product) {
-    // Engineers delete their own branches on GitHub. Deleting main or develop is caught below, as a push to them.
-    if (a.has('--mirror', '--all', '--prune')) return deny('Pushing every branch at once also changes main and develop. Push only the branch you are working on.');
+    // Engineers delete their own branches on GitHub. Deleting a protected branch is caught below, as a push to it.
+    if (a.has('--mirror', '--all', '--prune')) return deny(`Pushing every branch at once also changes ${ctx.production} and ${ctx.staging}. Push only the branch you are working on.`);
   } else {
     if (a.has('-d', '--delete', '--prune') || refspecs.some((spec) => spec.startsWith(':'))) {
       return deny('Deleting branches on GitHub is left to the engineering team.');
@@ -494,32 +705,34 @@ function checkPush(args, branch, product) {
 
   if (refspecs.length === 0) {
     const current = branch();
-    if (!PROTECTED_BRANCHES.has(current)) return null;
+    if (!ctx.protectedBranches.has(current)) return null;
     return deny(product
-      ? `You are on ${current}, which changes only ${PRODUCT_ROUTES[current]}. Put these commits on a new branch and push that instead.`
+      ? `You are on ${current}, which changes only ${productRoute(current, ctx)}. Put these commits on a new branch and push that instead.`
       : `You are on ${current}, which changes through pull requests only. Start a feature branch (start-work) and open a pull request (open-pr).`);
   }
   for (const spec of refspecs) {
-    let destination = (spec.includes(':') ? spec.slice(spec.indexOf(':') + 1) : spec).replace(/^refs\/heads\//, '');
+    const ref = spec.replace(/\$\([\s\S]*\)|`[\s\S]*`/g, '$'); // a substitution may hold a : of its own
+    let destination = (ref.includes(':') ? ref.slice(ref.indexOf(':') + 1) : ref).replace(/^refs\/heads\//, '');
     if (destination === 'HEAD' || destination === '@') destination = branch();
-    if (PROTECTED_BRANCHES.has(destination)) {
+    if (ctx.protectedBranches.has(destination)) {
       return deny(product
-        ? `Pushing to ${destination} directly is not allowed: ${destination} changes only ${PRODUCT_ROUTES[destination]}.`
+        ? `Pushing to ${destination} directly is not allowed: ${destination} changes only ${productRoute(destination, ctx)}.`
         : `Pushing to ${destination} directly is not allowed: ${destination} changes through pull requests only. Push a feature branch and open a pull request (open-pr).`);
     }
   }
   return null;
 }
 
-function checkCommit(args, branch) {
+function checkCommit(args, branch, ctx) {
   const a = scan(args, '-m --message -F --file -C --reuse-message -c --reedit-message -t --template --author --date --fixup --squash --cleanup --trailer --pathspec-from-file', '-S -u');
   if (a.has('-n', '--no-verify')) return deny(NO_VERIFY);
   const current = branch();
-  if (!PROTECTED_BRANCHES.has(current)) return null;
+  if (!ctx.protectedBranches.has(current)) return null;
   return deny(`You are on ${current}, which changes through pull requests only. Start a feature branch first (start-work); it can carry the uncommitted changes over.`);
 }
 
-function checkGit(args, cwd, ctx) {
+/** The git command in these arguments, `sub` with `rest` after it, and the folder it runs in. */
+function gitCommand(args, cwd) {
   let dir = cwd;
   let i = 0;
   while (i < args.length && args[i].startsWith('-')) {
@@ -532,14 +745,17 @@ function checkGit(args, cwd, ctx) {
       i += 1;
     }
   }
-  const sub = args[i];
-  const rest = args.slice(i + 1);
+  return { dir, sub: args[i], rest: args.slice(i + 1) };
+}
+
+function checkGit(args, cwd, ctx) {
+  const { dir, sub, rest } = gitCommand(args, cwd);
   if (!sub || !ctx.isProjectRepository(dir)) return null;
   const branch = () => ctx.currentBranch(dir);
 
-  if (sub === 'push') return checkPush(rest, branch, ctx.product);
+  if (sub === 'push') return checkPush(rest, branch, ctx);
   if (ctx.product) return null;
-  if (sub === 'commit') return checkCommit(rest, branch);
+  if (sub === 'commit') return checkCommit(rest, branch, ctx);
   if (sub === 'branch') {
     const a = scan(rest, '-u --set-upstream-to --contains --no-contains --merged --no-merged --points-at --format --sort');
     return a.has('-d', '-D', '--delete') ? deny('Deleting branches is left to the engineering team. An old branch does no harm; leave it.') : null;
@@ -558,47 +774,227 @@ function checkGit(args, cwd, ctx) {
 // Other commands
 
 const MERGE_REASON = 'Merging a pull request changes a shared branch. Check that this is the pull request the user means to merge, and that they asked for it.';
+const ADMIN_REASON = 'Merging with --admin skips the checks and reviews the repository requires. Check that the user asked for that.';
+const releaseReason = (branch) => `This pull request goes into ${branch}, so merging it releases to production. Check that the user asked for this release.`;
+// Told to the agent, not to the user: the same merge, written this way, leaves the guard nothing to guess.
+const RESPELL = 'The guard cannot tell from this command which pull request it merges. Run the merge as a command of its own, with the web address of the pull request written out: gh pr merge https://github.com/<owner>/<repository>/pull/<number>, and --merge, --squash or --rebase after it.';
 
-// In the product, a merge into develop only updates staging, where the team tests before a release takes
-// it to main, so it goes ahead without a question. The guard asks GitHub through gh which branch the pull
-// request goes into, and asks the user whenever gh cannot tell (not installed, not signed in, offline).
-const STAGING_BRANCH = 'develop';
-
-/** Asks before a merge, except in the product when `lookup`, a gh command that prints the base branch, says develop. */
-function checkMerge(lookup, dir, ctx) {
-  if (ctx.product && lookup && ctx.gh(dir, ...lookup) === STAGING_BRANCH) return null;
-  return ask(MERGE_REASON);
+/**
+ * Where a merge lands, as far as the command and the shell say. `sure` is false when that is open: a
+ * folder or a variable the guard could not follow. `repository` is owner/name, or null for a repository
+ * that is not on github.com and for a folder whose remotes leave the choice to gh.
+ */
+function placeOf(merge, own, line, ctx) {
+  if (merge.kind === 'address') return { sure: true, repository: repositoryName(merge.named) }; // holds whatever the shell does
+  if (own.redirected) return { sure: false, repository: null };
+  if (merge.named !== null) return { sure: true, repository: repositoryName(merge.named) };
+  if (own.repository === AMBIGUOUS) return { sure: false, repository: null };
+  if (own.repository !== undefined) return { sure: true, repository: repositoryName(own.repository) };
+  if (!own.placed || line.rewired) return { sure: false, repository: null };
+  return { sure: true, repository: ctx.implicitRepository(own.dir) };
 }
 
-/** The value of the first option in `names` (-R x, -Rx, --repo x, --repo=x), or null when none is given. */
-function optionValue(args, names) {
-  for (let i = 0; i < args.length && args[i] !== '--'; i += 1) {
-    for (const name of names) {
-      if (args[i] === name) return args[i + 1] ?? null;
-      if (name.startsWith('--') ? args[i].startsWith(`${name}=`) : args[i].startsWith(name)) return args[i].slice(name.length).replace(/^=/, '');
-    }
-  }
-  return null;
+/**
+ * What an earlier command in the same line leaves open about the pull request a merge picks: 'known' when
+ * nothing does, 'created' when the line itself opened it, and 'open' when GitHub's answer from before the
+ * line runs may not hold by the time the merge does.
+ */
+function standing(merge, place, own, line) {
+  if (line.rebased || (merge.implicit && !own.placed)) return 'open';
+  if (merge.kind !== 'branch') return 'known';
+  if (merge.implicit && line.created && place.repository !== null && line.created.repository === place.repository) return 'created';
+  return line.moved || line.opened ? 'open' : 'known';
 }
 
-function checkGh(args, dir, ctx) {
-  const a = scan(args, '-R --repo -X --method -H --header -f --field -F --raw-field -q --jq -t --template --input --hostname -b --body --body-file --subject --match-head-commit -A --author-email');
-  const [group, action, selector] = a.positional;
-  if (group === 'pr' && action === 'merge') {
-    const repo = optionValue(args, ['-R', '--repo']);
-    const lookup = ['pr', 'view', ...(repo ? [`--repo=${repo}`] : []), '--json', 'baseRefName', '--jq', '.baseRefName', ...(selector ? ['--', selector] : [])];
-    return checkMerge(lookup, dir, ctx);
+/** The repository and the base branch of the pull request, as GitHub has them, or null when gh cannot say. */
+function lookUp(merge, own, ctx) {
+  const independent = merge.kind === 'address';
+  const args = ['pr', 'view', ...merge.lookup, '--json', 'url,baseRefName', '--jq', '[.url, .baseRefName] | @tsv', ...(merge.selector === undefined ? [] : ['--', merge.selector])];
+  const [url = '', base = ''] = (ctx.gh(independent || !own.placed ? ctx.project : own.dir, args, independent ? undefined : own.repository) ?? '').split('\t');
+  const repository = repositoryName(url.replace(/\/pull\/\d+$/, ''));
+  return repository !== null && base !== '' ? { repository, base } : null;
+}
+
+/**
+ * Asks before a merge, except the two kinds that cannot be a release. One is a pull request in a
+ * prototype, which holds invented data: this repository under the prototype profile, and under the product
+ * profile the prototype named when the playbook was installed. The other, in the product, is a pull
+ * request into the staging branch, where the team tests first; in any other repository that is develop,
+ * the name staging has when nobody chose another.
+ *
+ * A command that leaves open which pull request it merges is denied, and the agent told how to write it.
+ * The user is asked when the merge is clear but its base is not the harmless one, when gh cannot tell
+ * (not installed, not signed in, offline), and always when no lock says which profile this is.
+ *
+ * `merge` is what the command says: `named`, the repository it names, or null; `kind`, how it picks the
+ * pull request ('number', 'address' or 'branch'); `selector`, the text that picks it, and `implicit`, that
+ * there is none; `lookup`, the options that make gh look in the same repository; `unreadable`; `admin`.
+ * `own` is the shell as the command finds it, and `line` what earlier commands in the line did (see `note`).
+ */
+function checkMerge(merge, own, line, ctx) {
+  if (!ctx.prototype && !ctx.product) return ask(MERGE_REASON);
+  if (merge.unreadable || own.cut) return deny(RESPELL);
+  const place = placeOf(merge, own, line, ctx);
+  if (!place.sure) return deny(RESPELL);
+  if (merge.admin) return ask(ADMIN_REASON);
+  const identity = ctx.identity();
+  if (ctx.prototype) {
+    if (place.repository !== null) return place.repository === identity ? null : ask(MERGE_REASON);
+    return merge.named === null && own.repository === undefined ? deny(RESPELL) : ask(MERGE_REASON);
   }
-  const mergePath = group === 'api' && a.positional.find((p) => /\/pulls\/\d+\/merge\b/.test(p));
-  if (mergePath) {
-    const host = optionValue(args, ['--hostname']);
-    return checkMerge(['api', ...(host ? [`--hostname=${host}`] : []), mergePath.replace(/\/merge\b.*$/, ''), '--jq', '.base.ref'], dir, ctx);
+
+  const isPrototype = (repository) => repository !== null && repository === ctx.prototypeRepository && repository !== identity;
+  if (isPrototype(place.repository)) return null;
+  // Named, but not on github.com: neither this product nor its prototype, and not a host to go and ask.
+  if (place.repository === null && (merge.named !== null || own.repository !== undefined)) return ask(MERGE_REASON);
+  const state = standing(merge, place, own, line);
+  if (state === 'open') return deny(RESPELL);
+  const found = state === 'created' ? line.created : lookUp(merge, own, ctx);
+  if (found === null || (place.repository !== null && found.repository !== place.repository)) return ask(MERGE_REASON);
+  if (isPrototype(found.repository)) return null;
+  const here = found.repository === identity;
+  // Without an identity this could be the product itself, so develop has to be its staging branch too.
+  const harmless = here ? found.base === ctx.staging : found.base === DEFAULT_BRANCHES.staging && (identity !== null || found.base === ctx.staging);
+  if (harmless) return null;
+  return ask(here && found.base === ctx.production ? releaseReason(found.base) : MERGE_REASON);
+}
+
+// Options that take a value, for the gh commands the guard reads closely. Short options mean different
+// things from one command to the next (-m is --merge in `pr merge` and --milestone in `pr create`), so each
+// command is read with its own list; `any` only finds out which command it is.
+const GH_OPTIONS = {
+  any: '-R --repo -X --method -H --header -f --field -F --raw-field -q --jq -t --template --input --hostname --cache -p --preview -b --body --body-file --subject --match-head-commit -A --author-email -B --base --head --title',
+  merge: '-R --repo -A --author-email -b --body -F --body-file -t --subject --match-head-commit',
+  create: '-R --repo -a --assignee -B --base -b --body -F --body-file -H --head -l --label -m --milestone -p --project --recover -r --reviewer -T --template -t --title',
+  edit: '-R --repo --add-assignee --add-label --add-project --add-reviewer -B --base -b --body -F --body-file -m --milestone --remove-assignee --remove-label --remove-project --remove-reviewer -t --title',
+  api: '-X --method -H --header -f --field -F --raw-field -q --jq -t --template --input --hostname --cache -p --preview',
+};
+const MERGE_OPTIONS = new Set(['--admin', '-A', '--author-email', '--auto', '-b', '--body', '-F', '--body-file', '-d', '--delete-branch', '--disable-auto', '--match-head-commit', '-m', '--merge', '-r', '--rebase', '-s', '--squash', '-t', '--subject', '-R', '--repo']);
+
+const CREATE_OPTIONS = new Set(['-R', '--repo', '-a', '--assignee', '-B', '--base', '-b', '--body', '-F', '--body-file', '-d', '--draft', '-f', '--fill', '--fill-first', '--fill-verbose', '-l', '--label', '-m', '--milestone', '--no-maintainer-edit', '-p', '--project', '-r', '--reviewer', '-T', '--template', '-t', '--title']);
+
+/** `gh pr merge`, read with its own options. */
+function checkPullRequestMerge(args, own, line, ctx) {
+  const a = scan(args, GH_OPTIONS.merge);
+  if (a.has('-h', '--help')) return null; // prints the help and merges nothing
+  if ([...a.seen].some((option) => !MERGE_OPTIONS.has(option))) return ask(MERGE_REASON); // an option the guard does not know
+  const selectors = [...a.positional.slice(2), ...a.pathspec];
+  const repos = a.values('-R', '--repo');
+  const [selector] = selectors;
+  // gh takes the repository from a web address first, then from --repo, then from GH_REPO, then from the folder.
+  const address = /^https?:\/\//i.test(selector ?? '');
+  const [, addressed = null] = /^https?:\/\/([^/]+\/[^/]+\/[^/]+)\/pull\/\d+(?:[/?#].*)?$/i.exec(selector ?? '') ?? [];
+  return checkMerge({
+    named: address ? addressed : repos[0] ?? null,
+    kind: address ? 'address' : /^#?\d+$/.test(selector ?? '') ? 'number' : 'branch',
+    selector,
+    implicit: selector === undefined,
+    lookup: address ? [] : repos.map((repo) => `--repo=${repo}`),
+    unreadable: a.positional[0] !== 'pr' || a.positional[1] !== 'merge' || selectors.length > 1 || repos.length > 1
+      || [...selectors, ...repos].some((text) => text === '' || unexpanded(text)) || (address && addressed === null),
+    admin: a.has('--admin'),
+  }, own, line, ctx);
+}
+
+/**
+ * `gh api`, when the call merges something: a pull request, or one branch into another. Undefined for
+ * every other call.
+ */
+function checkApiCall(args, own, line, ctx) {
+  const a = scan(args, GH_OPTIONS.api);
+  const [, endpoint = '', ...more] = a.positional;
+  const everything = args.join(' ');
+  const mergesBranches = /\/merges\/?$/.test(endpoint) || /\bmergeBranch\b/.test(everything);
+  if (!mergesBranches && !/\/pulls\/[^/\s]+\/merge\b/.test(everything) && !/\b(mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest)\b/.test(everything)) return undefined;
+  const method = a.values('-X', '--method').pop() ?? (a.has('-f', '--field', '-F', '--raw-field', '--input') ? 'POST' : 'GET');
+  if (method.toUpperCase() === 'GET' && !/graphql/i.test(endpoint)) return null; // only reads whether it was merged
+  if (mergesBranches) return ask('This merges one branch into another without a pull request. Check that the user asked for that.');
+
+  const [, owner, name, number] = /^(?:https:\/\/api\.github\.com)?\/?repos\/([^/]+)\/([^/]+)\/pulls\/(\d+)\/merge\/?$/i.exec(endpoint) ?? [];
+  // gh fills {owner} and {repo} (or :owner and :repo) in from GH_REPO, or else from the folder.
+  const filledIn = [owner, name].map((part) => /^[{:]/.test(part ?? ''));
+  const literal = !filledIn[0] && !filledIn[1];
+  return checkMerge({
+    named: literal ? `${owner}/${name}` : null,
+    kind: 'number',
+    selector: number,
+    implicit: false,
+    lookup: literal ? [`--repo=${owner}/${name}`] : [],
+    unreadable: owner === undefined || more.length > 0 || a.has('--hostname') || filledIn[0] !== filledIn[1] || (literal && unexpanded(`${owner}/${name}`)),
+    admin: false,
+  }, own, line, ctx);
+}
+
+function checkGh(args, own, line, ctx) {
+  const [group, action] = scan(args, GH_OPTIONS.any).positional;
+  if (group === 'pr' && action === 'merge') return checkPullRequestMerge(args, own, line, ctx);
+  if (group === 'api') {
+    const decision = checkApiCall(args, own, line, ctx);
+    if (decision !== undefined) return decision;
   }
   if (ctx.product) return null; // engineers re-run workflows and manage the repository themselves
   if (group === 'run' && action === 'rerun') return deny('Re-running a failed workflow hides the failure. Send the link of the failed run to the engineering team instead.');
   if (group === 'workflow' && action === 'run') return deny('Starting workflows by hand is left to the engineering team.');
   if (group === 'repo' && ['delete', 'archive', 'rename', 'edit'].includes(action)) return deny('Changing the repository itself is left to the engineering team.');
   return null;
+}
+
+/**
+ * Records in `line` what a command does that outlasts its shell and matters to a merge later in the same
+ * line: a pull request opened or given another base, the folder put on another branch, or its remotes
+ * changed. GitHub and the files on disk keep these whichever subshell the command ran in.
+ */
+function note(words, own, line, ctx) {
+  if (words.length === 0) return;
+  const [name, ...args] = words;
+  const command = commandName(name).toLowerCase();
+  if (command === 'git') {
+    const { sub, rest } = gitCommand(args, '.');
+    const a = scan(rest, '-u --set-upstream-to');
+    const [action] = a.positional;
+    if (['switch', 'checkout', 'symbolic-ref'].includes(sub) || (sub === 'stash' && action === 'branch')) line.moved = true;
+    if (sub === 'branch' && a.has('-m', '-M', '--move', '-c', '-C', '--copy', '-u', '--set-upstream-to')) line.moved = true;
+    const reads = action === 'get' || ['--get', '--get-all', '--get-regexp', '-l', '--list'].some((option) => a.has(option));
+    const setsRemote = sub === 'config' && !reads && rest.some((arg) => /^(remote|branch|url)\./.test(arg));
+    if (setsRemote || (sub === 'remote' && ['add', 'rm', 'remove', 'rename', 'set-url'].includes(action))) Object.assign(line, { rewired: true, moved: true });
+    return;
+  }
+  if (command !== 'gh') return;
+  const [group, action] = scan(args, GH_OPTIONS.any).positional;
+  if (group === 'repo' && action === 'set-default') line.rewired = true;
+  if (group === 'api' && /\/pulls\b|\bgraphql\b/.test(args.join(' ')) && scan(args, GH_OPTIONS.api).has('-X', '--method', '-f', '--field', '-F', '--raw-field', '--input')) line.rebased = true;
+  if (group !== 'pr') return;
+  if (action === 'checkout') line.moved = true;
+  if (action === 'edit' && scan(args, GH_OPTIONS.edit).has('-B', '--base')) line.rebased = true;
+  if (action === 'create' || action === 'new') {
+    const a = scan(args, GH_OPTIONS.create);
+    const repos = a.values('-R', '--repo');
+    const [base] = a.values('-B', '--base').slice(-1);
+    // Known only when the command says it all and opens it: --head may name another branch than the
+    // folder's, and --dry-run and --web open nothing.
+    const opens = [...a.seen].every((option) => CREATE_OPTIONS.has(option)) && !own.cut && !line.moved;
+    const clear = opens && repos.length <= 1 && base !== undefined && ![base, ...repos].some(unexpanded);
+    const place = clear ? placeOf({ kind: 'branch', named: repos[0] ?? null }, own, line, ctx) : null;
+    line.opened = true;
+    line.created = !line.unordered && place?.sure && place.repository !== null ? { repository: place.repository, base } : null;
+  }
+}
+
+/**
+ * Notes ahead of time what a whole line does, when its commands need not run in the order they are
+ * written: side by side in a pipe or in the background, or again in a loop. A merge anywhere in such a
+ * line may meet what stands after it.
+ */
+function foresee(commands, line, ctx) {
+  line.unordered = true;
+  for (const { words: raw } of commands) {
+    if (!raw) continue;
+    const { words } = unwrap(raw);
+    const [name = '', ...args] = words;
+    const inner = name === 'eval' ? { parse: parseShell, text: args.join(' ') } : nestedShell(commandName(name).toLowerCase(), args);
+    if (inner) foresee(inner.parse(inner.text), line, ctx);
+    else note(words, { ...lost(startOf(ctx)), cut: true }, line, ctx);
+  }
 }
 
 function checkFileCommand(command, args, dir, ctx) {
@@ -624,56 +1020,217 @@ function checkInterpreter(command, args, ctx) {
 }
 
 /**
- * The command text a nested shell runs, with the function that reads it: bash -c "...",
+ * The command text a nested shell runs, with the functions that read it and decide on it: bash -c "...",
  * powershell -Command "..." or cmd /c .... Either shell can start any of them. Null when there is none.
  */
 function nestedShell(command, args) {
   const name = command.toLowerCase();
   if (SHELLS.has(name)) {
     const at = args.findIndex((arg) => /^-[a-z]*c[a-z]*$/i.test(arg));
-    return at !== -1 && args[at + 1] !== undefined ? { decide: decideBash, text: args[at + 1] } : null;
+    return at !== -1 && args[at + 1] !== undefined ? { parse: parseShell, decide: decideBash, text: args[at + 1] } : null;
   }
   if (name === 'powershell' || name === 'pwsh') {
     const at = args.findIndex((arg) => /^-c(o(m(m(a(n(d)?)?)?)?)?)?$/i.test(arg));
-    if (at !== -1) return { decide: decidePowerShell, text: args.slice(at + 1).join(' ') };
+    if (at !== -1) return { parse: parsePowerShell, decide: decidePowerShell, text: args.slice(at + 1).join(' ') };
     const encoded = args.findIndex((arg) => /^-(e|ec|enc\w*)$/i.test(arg));
     if (encoded === -1 || !args[encoded + 1]) return null;
-    return { decide: decidePowerShell, text: Buffer.from(args[encoded + 1], 'base64').toString('utf16le') };
+    return { parse: parsePowerShell, decide: decidePowerShell, text: Buffer.from(args[encoded + 1], 'base64').toString('utf16le') };
   }
   if (name === 'cmd') {
     // cmd reads close enough to PowerShell for what the guard looks at: del, rd, move, copy and >.
     const at = args.findIndex((arg) => /^\/\/?[ck]$/i.test(arg));
-    return at === -1 ? null : { decide: decidePowerShell, text: args.slice(at + 1).join(' ') };
+    return at === -1 ? null : { parse: parsePowerShell, decide: decidePowerShell, text: args.slice(at + 1).join(' ') };
   }
   return null;
 }
 
-function checkSimpleCommand(words, dir, ctx) {
+// ---------------------------------------------------------------------------------------------------
+// The shell, from one command of a line to the next
+
+/** What a call starts with: Claude Code's folder and environment. */
+const startOf = (ctx) => ({ dir: ctx.cwd, placed: true, repository: ctx.envRepository, redirected: ctx.envRedirects });
+
+/**
+ * A shell the guard lost track of. What a shell holds is `dir`, its folder, with `placed` saying whether
+ * that is certain or only the best guess, which the git and file rules go by; `repository`, what gh finds
+ * in GH_REPO, undefined when it is not set; and `redirected`, whether another variable may change what gh
+ * acts on.
+ */
+const lost = (shell) => ({ ...shell, placed: false, repository: AMBIGUOUS, redirected: true });
+
+const same = (a, b) => ['dir', 'placed', 'repository', 'redirected'].every((key) => a[key] === b[key]);
+
+/** `now`, when it is open whether the commands since `before` ran: known only if they changed nothing. */
+const inDoubt = (before, now) => (same(before, now) ? now : lost(now));
+
+/**
+ * Follows a shell through a line by the operators between its commands. What a command changes after &&
+ * holds to the end of that list and is in doubt after it, since the command may not have run; after ||,
+ * everything the list changed is in doubt. ( ), a command substitution, a pipe and & each give commands a
+ * shell of their own, so what those change is gone afterwards; for a pipe it is in doubt, because shells
+ * differ on the last command in one.
+ */
+class Tracker {
+  constructor(shell) {
+    this.outer = [];
+    this.begin(shell);
+  }
+
+  /** Starts a list: commands joined by && and ||, each of them a pipeline. */
+  begin(shell) {
+    this.shell = shell;
+    this.list = shell; // when the list started
+    this.settled = null; // what holds whichever way the list goes, once it has more than one part
+    this.forked = false; // whether there was a || in it
+    this.beginPipeline();
+  }
+
+  beginPipeline() {
+    this.pipeline = this.shell; // when the pipeline started
+    this.spilled = false; // whether a command in it changed its shell
+    this.piped = false;
+  }
+
+  endPipeline() {
+    if (this.piped) this.shell = this.spilled || !same(this.pipeline, this.shell) ? lost(this.pipeline) : this.pipeline;
+  }
+
+  step(op) {
+    if (op === '(') {
+      const { shell, list, settled, forked, pipeline, spilled, piped } = this;
+      this.outer.push({ shell, list, settled, forked, pipeline, spilled, piped });
+      this.begin(shell);
+    } else if (op === '((') {
+      // Arithmetic, or two subshells. In arithmetic nothing runs but the substitutions, in the shell as it is.
+      this.step('(');
+      this.step('(');
+      this.begin(lost(this.shell));
+    } else if (op === ')') {
+      const around = this.outer.pop();
+      if (around) Object.assign(this, around);
+      else this.begin(lost(this.shell)); // closes nothing the guard saw open, as in a case pattern
+    } else if (op === '|') {
+      this.spilled ||= !same(this.pipeline, this.shell);
+      this.piped = true;
+      this.shell = this.pipeline;
+    } else if (op === '&') {
+      this.begin(this.list);
+    } else {
+      this.endPipeline();
+      if (op === '&&') {
+        if (this.forked) this.shell = inDoubt(this.settled, this.shell);
+        else this.settled ??= this.shell;
+      } else if (op === '||') {
+        this.shell = inDoubt(this.list, this.shell);
+        this.settled = this.shell;
+        this.forked = true;
+      } else {
+        this.begin(inDoubt(this.settled ?? this.shell, this.shell));
+        return;
+      }
+      this.beginPipeline();
+    }
+  }
+}
+
+/** The shell with a variable set for what it runs next. Only the ones that change what gh acts on matter. */
+function withVariable(shell, assignment) {
+  const [, name, append, value] = /^([A-Za-z_]\w*)(\+?)=([\s\S]*)$/.exec(assignment) ?? [];
+  if (name === 'GH_REPO') return { ...shell, repository: append || unexpanded(value) ? AMBIGUOUS : value || undefined };
+  return redirects(name, value) ? { ...shell, redirected: true } : shell;
+}
+
+/** The shell after a cd to `target`, which `sure` says is the whole of what the command was given. */
+function movedTo(target, sure, shell) {
+  const literal = !unexpanded(target.replace(/^~(?=$|[\\/])/, ''));
+  const to = fromCommandLine(target);
+  const moved = { ...shell, dir: path.resolve(shell.dir, to), placed: shell.placed || path.isAbsolute(to) };
+  return sure && literal ? moved : lost(moved);
+}
+
+/** The shell after a command, given as `unwrap` returns it. Programs cannot change it; the shell's own commands can. */
+function shellAfter({ doubtful, ...run }, shell) {
+  if (doubtful) return inDoubt(shell, shellAfter(run, shell));
+  const { words, assigned, inShell } = run;
+  // VAR=value on its own: a program started later finds that value only if the variable was exported before.
+  if (words.length === 0) return assigned.some((word) => NAMES_VARIABLE.test(word)) ? lost(shell) : shell;
+  if (!inShell) return shell;
+  const [name, ...args] = words;
+  if (name === 'cd') {
+    const targets = args.filter((arg) => !/^-[LPe@]+$|^--$/.test(arg));
+    return movedTo(targets[0] ?? '~', targets.length <= 1 && !/^[-+]/.test(targets[0] ?? ''), shell);
+  }
+  if (UNREAD.has(name)) return lost(shell);
+  if (name === 'unset') return args.includes('GH_REPO') ? { ...shell, repository: undefined } : shell;
+  if (['export', 'declare', 'typeset', 'local', 'readonly'].includes(name) && args.some((arg) => unexpanded(arg) && !ASSIGNMENT.test(arg))) return lost(shell);
+  if (!args.some((arg) => NAMES_VARIABLE.test(arg)) || !SETTERS.has(name)) return shell;
+  return name === 'export' && args.every((arg) => ASSIGNMENT.test(arg)) ? args.reduce(withVariable, shell) : lost(shell);
+}
+
+/**
+ * Whether a line has a condition, a loop or a function and, anywhere in it, a command that changes the
+ * shell. Commands there run in another order than they are written, more than once or not at all, so the
+ * guard does not follow the shell through such a line.
+ */
+function wanders(commands, shell) {
+  const definesFunction = ({ cut }, at) => cut && commands[at + 1]?.op === '(' && commands[at + 2]?.op === ')';
+  return commands.some((command, at) => FLOW.has(command.words?.[0]) || definesFunction(command, at))
+    && commands.some(({ words }) => words && !same(shell, shellAfter(unwrap(words), shell)));
+}
+
+/**
+ * A merge that some other program starts, as in `op run -- gh pr merge 12` or `find . -exec gh ...`. What
+ * that program does to the folder, the variables and the arguments is open.
+ */
+function checkCarriedMerge(command, args, own, line, ctx) {
+  const at = PRINTERS.has(command) ? -1 : args.findIndex((arg) => commandName(arg).toLowerCase() === 'gh');
+  if (at === -1) return null;
+  const rest = args.slice(at + 1);
+  const [group, action] = scan(rest, GH_OPTIONS.any).positional;
+  return group === 'api' || (group === 'pr' && action === 'merge') ? checkGh(rest, lost(own), line, ctx) : null;
+}
+
+/** `own` is the shell as this command finds it, `cut` when part of the command itself is missing. */
+function checkSimpleCommand(words, own, line, ctx) {
   if (words.length === 0) return null;
   const [name, ...args] = words;
   // In lower case: macOS and Windows find programs whatever the case, so GIT there runs git.
   const command = commandName(name).toLowerCase();
-  if (command === 'git') return checkGit(args, dir, ctx);
-  if (command === 'gh') return checkGh(args, dir, ctx);
-  if (command === 'eval') return decideBash(args.join(' '), ctx, dir);
+  if (command === 'git') return checkGit(args, own.dir, ctx);
+  if (command === 'gh') return checkGh(args, own, line, ctx);
+  if (command === 'eval') return decideBash(args.join(' '), ctx, own, line);
+  if (command === 'trap') return decideBash(args[0] ?? '', ctx, lost(own), line); // runs later, wherever the shell is by then
   const nested = nestedShell(command, args);
-  if (nested) return nested.decide(nested.text, ctx, dir);
-  if (ctx.product) return null; // the rest guards files, which the product profile leaves alone
-  return checkFileCommand(command, args, dir, ctx) ?? checkInterpreter(command, args, ctx);
+  if (nested) return nested.decide(nested.text, ctx, own, line);
+  const carried = checkCarriedMerge(command, args, own, line, ctx);
+  if (carried || ctx.product) return carried; // the rest guards files, which the product profile leaves alone
+  return checkFileCommand(command, args, own.dir, ctx) ?? checkInterpreter(command, args, ctx);
 }
 
-/** A deny anywhere in the line wins over an ask; `cd` carries over to the commands after it. */
-function decideBash(command, ctx, startDir = ctx.cwd) {
-  let dir = startDir;
+/**
+ * A deny anywhere in the line wins over an ask. `line` collects what the commands so far did to pull
+ * requests and branches; nested shells add to the same one.
+ */
+function decideBash(text, ctx, start = startOf(ctx), line = {}) {
+  const commands = parseShell(text);
+  if (commands.some(({ op, words }) => op === '&' || op === '|' || FLOW.has(words?.[0]))) foresee(commands, line, ctx);
+  const tracker = new Tracker(wanders(commands, start) ? lost(start) : start);
   let pending = null;
-  for (const { words: raw, redirects } of parseShell(command)) {
-    const words = stripPrefixes(raw);
+  for (const { op, words, redirects: files, cut } of commands) {
+    if (op) {
+      if (op !== '&&') line.created = null; // from here on, a merge may run although the pull request was not opened
+      tracker.step(op);
+      continue;
+    }
+    const run = unwrap(words);
+    const own = { ...run.assigned.reduce(withVariable, run.altered ? lost(tracker.shell) : tracker.shell), cut: cut || run.partial };
     let decision = null;
-    for (const file of redirects) decision ??= protectedTarget(file, dir, ctx);
-    decision ??= checkSimpleCommand(words, dir, ctx);
+    for (const file of files) decision ??= protectedTarget(file, own.dir, ctx);
+    decision ??= checkSimpleCommand(run.words, own, line, ctx);
     if (decision?.decision === 'deny') return decision;
     pending ??= decision;
-    if (words[0] === 'cd') dir = path.resolve(dir, fromCommandLine(words[1] ?? '~'));
+    note(run.words, own, line, ctx);
+    tracker.shell = shellAfter(run, tracker.shell);
   }
   return pending;
 }
@@ -682,7 +1239,8 @@ function decideBash(command, ctx, startDir = ctx.cwd) {
 // Reading PowerShell commands
 
 /**
- * Splits a PowerShell command line into simple commands, each { words, redirects } with quotes removed.
+ * Splits a PowerShell command line into simple commands and the operators between them, in the form
+ * parseShell uses; here `cut` marks a command that a ( or a { ended.
  * Handles '...' and "..." strings and here-strings, backtick escapes, # and <# #> comments, redirections
  * (> >> 2> *>), commas between arguments and the separators ; | & && || ( ) { } and newline. Unlike in
  * sh, a backslash is an ordinary character. It does not expand variables or look inside "$(...)".
@@ -702,10 +1260,11 @@ function parsePowerShell(source) {
     inWord = false;
     redirect = false;
   };
-  const endCommand = () => {
+  const endCommand = (op) => {
     endWord();
     redirect = false;
-    if (words.length > 0 || redirects.length > 0) commands.push({ words, redirects });
+    if (words.length > 0 || redirects.length > 0) commands.push({ words, redirects, cut: op === '(' || op === '{' });
+    if (op) commands.push({ op });
     words = [];
     redirects = [];
   };
@@ -760,7 +1319,7 @@ function parsePowerShell(source) {
     } else if (c === '#' && !inWord) {
       while (i < source.length && source[i] !== '\n') i += 1;
     } else if (c === '\n') {
-      endCommand();
+      endCommand(';');
       i += 1;
     } else if (c === '>') {
       // In 2> and *> the stream number belongs to the operator, not to the command.
@@ -779,8 +1338,9 @@ function parsePowerShell(source) {
         redirect = true;
       }
     } else if (';|&(){}'.includes(c)) {
-      endCommand();
-      i += 1;
+      const joined = (c === '&' || c === '|') && next === c;
+      endCommand(joined ? c + c : c);
+      i += joined ? 2 : 1;
     } else {
       word += c;
       inWord = true;
@@ -825,37 +1385,73 @@ function checkPowerShellFile(command, args, dir, ctx) {
   return null;
 }
 
-function checkPowerShellCommand(words, dir, ctx) {
+function checkPowerShellCommand(words, own, line, ctx) {
   if (words.length === 0) return null;
   const [name, ...args] = words;
   const command = commandName(name).toLowerCase();
-  if (command === 'git') return checkGit(args, dir, ctx);
-  if (command === 'gh') return checkGh(args, dir, ctx);
+  if (command === 'git') return checkGit(args, own.dir, ctx);
+  if (command === 'gh') return checkGh(args, own, line, ctx);
   if (command === 'invoke-expression' || command === 'iex') {
-    return decidePowerShell(args.filter((arg) => !/^-command$/i.test(arg)).join(' '), ctx, dir);
+    return decidePowerShell(args.filter((arg) => !/^-command$/i.test(arg)).join(' '), ctx, own, line);
   }
   const nested = nestedShell(command, args);
-  if (nested) return nested.decide(nested.text, ctx, dir);
-  if (ctx.product) return null; // as in checkSimpleCommand
-  if (PS_REMOVERS.has(command) || PS_WRITERS.has(command)) return checkPowerShellFile(command, args, dir, ctx);
-  return checkFileCommand(command, args, dir, ctx) ?? checkInterpreter(command, args, ctx);
+  if (nested) return nested.decide(nested.text, ctx, own, line);
+  const carried = checkCarriedMerge(command, args, own, line, ctx);
+  if (carried || ctx.product) return carried; // as in checkSimpleCommand
+  if (PS_REMOVERS.has(command) || PS_WRITERS.has(command)) return checkPowerShellFile(command, args, own.dir, ctx);
+  return checkFileCommand(command, args, own.dir, ctx) ?? checkInterpreter(command, args, ctx);
 }
 
-/** As decideBash, for PowerShell: Set-Location and its aliases carry over to the commands after them. */
-function decidePowerShell(command, ctx, startDir = ctx.cwd) {
-  let dir = startDir;
+/**
+ * What a statement such as $env:GH_REPO = 'owner/name' stores in GH_REPO ('' when it clears it), or
+ * undefined for any other statement.
+ */
+const powerShellRepository = (words) => /^\$env:GH_REPO\s*=\s*(\S*)$/i.exec(words.join(' ').trim())?.[1];
+
+/** As shellAfter, for a PowerShell statement; `cut` says that an expression or a block follows it. */
+function powerShellAfter({ words: raw, cut }, shell) {
+  const stored = powerShellRepository(raw);
+  if (stored !== undefined && !cut) return withVariable(shell, `GH_REPO=${stored}`);
+  if (raw[0] === '.' || raw.some((word) => PS_NAMES_VARIABLE.test(word))) return lost(shell);
+  const [name = '', ...args] = stripPowerShellPrefixes(raw);
+  const command = commandName(name).toLowerCase();
+  if (['pop-location', 'popd', 'invoke-expression', 'iex'].includes(command)) return lost(shell);
+  if (!PS_LOCATIONS.has(command)) return shell;
+  const target = args.find((arg) => !arg.startsWith('-'));
+  const whole = args.filter((arg) => !/^-(path|literalpath)$/i.test(arg)).length === 1;
+  return movedTo(target ?? '.', whole && target !== undefined && target !== '+' && !command.startsWith('push'), shell);
+}
+
+/**
+ * As decideBash, for PowerShell, where only statements joined by ; && and || are followed. A block, a pipe
+ * or an expression can run a command later, again or not at all, so in a line that has one, a statement
+ * that changes the shell leaves it unknown throughout.
+ */
+function decidePowerShell(text, ctx, start = startOf(ctx), line = {}) {
+  const commands = parsePowerShell(text);
+  const followed = (op) => op === ';' || op === '&&' || op === '||';
+  const unordered = commands.some(({ op }) => op && !followed(op));
+  if (unordered) foresee(commands, line, ctx);
+  const wandering = unordered && commands.some((command) => command.words && !same(start, powerShellAfter(command, start)));
+  const tracker = new Tracker(wandering ? lost(start) : start);
   let pending = null;
-  for (const { words: raw, redirects } of parsePowerShell(command)) {
-    const words = stripPowerShellPrefixes(raw);
+  for (const command of commands) {
+    const { op, words: raw, redirects: files, cut } = command;
+    if (op) {
+      if (op !== '&&') line.created = null;
+      if (followed(op)) tracker.step(op);
+      continue;
+    }
+    const run = unwrap(powerShellRepository(raw) === undefined ? stripPowerShellPrefixes(raw) : []);
+    const { words } = run;
+    const own = { ...(run.altered ? lost(tracker.shell) : tracker.shell), cut: cut || run.partial };
     let decision = null;
-    for (const file of redirects) decision ??= protectedTarget(file, dir, ctx);
-    decision ??= checkPowerShellCommand(words, dir, ctx);
+    for (const file of files) decision ??= protectedTarget(file, own.dir, ctx);
+    decision ??= checkPowerShellCommand(words, own, line, ctx);
     if (decision?.decision === 'deny') return decision;
     pending ??= decision;
-    if (words.length > 0 && PS_LOCATIONS.has(commandName(words[0]).toLowerCase())) {
-      const target = words.slice(1).find((arg) => !arg.startsWith('-'));
-      if (target !== undefined) dir = path.resolve(dir, fromCommandLine(target));
-    }
+    note(words, own, line, ctx);
+    tracker.shell = powerShellAfter(command, tracker.shell);
   }
   return pending;
 }
@@ -927,16 +1523,17 @@ const GITHUB_TOOL = /^mcp__.+__(merge_pull_request|push_files|create_or_update_f
 function checkGitHubTool(action, input, ctx) {
   if (action === 'merge_pull_request') {
     const name = /^[\w.-]+$/;
-    const number = Number(input.pullNumber);
-    const known = name.test(String(input.owner)) && name.test(String(input.repo)) && Number.isInteger(number) && number > 0;
-    return checkMerge(known && ['api', `repos/${input.owner}/${input.repo}/pulls/${number}`, '--jq', '.base.ref'], ctx.cwd, ctx);
+    const number = Number(input.pullNumber ?? input.pull_number);
+    if (!name.test(String(input.owner)) || !name.test(String(input.repo)) || !Number.isInteger(number) || number <= 0) return ask(MERGE_REASON);
+    const selector = `https://github.com/${input.owner}/${input.repo}/pull/${number}`;
+    return checkMerge({ named: `${input.owner}/${input.repo}`, kind: 'address', selector, implicit: false, lookup: [], unreadable: false, admin: false }, startOf(ctx), {}, ctx);
   }
   // The other three commit straight to a branch on GitHub, as a push does.
   const branch = typeof input.branch === 'string' ? input.branch.trim().replace(/^refs\/heads\//, '') : '';
   if (!branch) return deny('Name the branch to write to: without one, GitHub writes to the default branch of the repository.');
-  if (!PROTECTED_BRANCHES.has(branch)) return null;
+  if (!ctx.protectedBranches.has(branch)) return null;
   return deny(ctx.product
-    ? `Writing to ${branch} directly is not allowed: ${branch} changes only ${PRODUCT_ROUTES[branch]}.`
+    ? `Writing to ${branch} directly is not allowed: ${branch} changes only ${productRoute(branch, ctx)}.`
     : `Writing to ${branch} directly is not allowed: ${branch} changes through pull requests only. Write to a feature branch and open a pull request (open-pr).`);
 }
 
@@ -974,7 +1571,14 @@ async function main() {
   const input = raw.trim() ? JSON.parse(raw) : {};
   const project = canonical(process.env.CLAUDE_PROJECT_DIR || input.cwd || process.cwd());
   const ctx = new Context(project, canonical(input.cwd || project));
-  const decision = decide(input.tool_name, input.tool_input ?? {}, ctx);
+  let decision;
+  try {
+    decision = decide(input.tool_name, input.tool_input ?? {}, ctx);
+  } catch (error) {
+    // Everything else goes through when the guard fails (see below), but a merge could be a release.
+    if (!/merge/i.test(`${input.tool_name} ${input.tool_input?.command ?? ''}`)) throw error;
+    decision = ask(`The guard failed (${error.message}) and cannot tell what this merges. Check that the user asked for it.`);
+  }
   if (!decision) return;
   const output = {
     hookSpecificOutput: {
@@ -987,8 +1591,9 @@ async function main() {
 }
 
 main().catch((error) => {
-  // A broken guard must not stop every tool call, so it lets the call through and says why. It still
-  // exits with 0: on Windows, Claude Code can treat other exit codes than 0 and 2 as a refusal.
+  // A broken guard must not stop every tool call, so it lets the call through and says why, unless the
+  // call could be a merge (see main). It still exits with 0: on Windows, Claude Code can treat other exit
+  // codes than 0 and 2 as a refusal.
   const message = `agent-playbook guard failed and allowed this call: ${error?.message ?? error}`;
   process.stdout.write(`${JSON.stringify({ systemMessage: message })}\n`);
   process.stderr.write(`${message}\n`);

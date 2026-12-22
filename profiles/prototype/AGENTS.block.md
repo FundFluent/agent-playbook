@@ -30,7 +30,7 @@ Each procedure is a file of numbered steps. When the user's request matches one,
 ## Always
 
 - Start each piece of work from the latest `develop`, on its own branch. One feature per branch, per pull request and per ticket.
-- Open pull requests into `develop` only. `main` changes only through a publish pull request from `develop`, merged after the user has checked its commit list.
+- Open pull requests into `develop` only. `main` changes only through a publish pull request from `develop`, which the publish procedure opens: it shows the user the commit list before anything goes live.
 - Use invented data only, in the place the project details name.
 - Build screens with the components and styles the project already has.
 - Run the checks from the project details before opening a pull request, and fix what fails.

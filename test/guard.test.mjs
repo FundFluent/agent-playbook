@@ -1,16 +1,18 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { before, describe, test } from 'node:test';
 
-import { git, HOOK, initRepo, install, read, runHook, tempDir, write } from './helpers.mjs';
+import { git, HOOK, initRepo, install, productRepository, read, runHook, tempDir, write } from './helpers.mjs';
 
 let project;
 let outside;
 
+// The addresses are only read back from the configuration: nothing in these tests reaches GitHub.
 before(() => {
   project = initRepo(tempDir());
+  git(project, 'remote', 'add', 'origin', 'https://github.com/owner/name.git');
   write(project, 'src/page.txt', 'v1\n');
   install(project);
   git(project, 'add', '-A');
@@ -19,6 +21,7 @@ before(() => {
   git(project, 'switch', '-q', '-c', 'feature/x');
 
   outside = initRepo(tempDir());
+  git(outside, 'remote', 'add', 'origin', 'git@github.com:other/product.git');
   write(outside, 'notes.txt', 'notes\n');
   git(outside, 'add', '-A');
   git(outside, 'commit', '-q', '-m', '[TEST] another repository');
@@ -117,6 +120,28 @@ describe('reading command lines', () => {
     ]);
   });
 
+  test('reads the command behind programs that run another one, with their options', () => {
+    expect('deny', [
+      'timeout 60 git push --force', 'timeout -k 5 -s KILL 60 git push --force', 'sudo -E git push origin main', 'sudo -u deploy git push --force', 'nice -n 5 git reset --hard',
+      'time -p git push --force', 'env -u GIT_TRACE -C . git push --force', 'nohup git push --force &', 'coproc git push --force', 'echo main | xargs -n 1 git push -f origin', 'xargs rm -rf .claude < list.txt',
+    ]);
+    expect('allow', ['timeout 60 git status', 'sudo -n true', 'env', 'xargs', 'time', "rm 'notes[z-a].txt'"]);
+    expectPowerShell('deny', ['sudo git push --force']);
+  });
+
+  test('reads command substitutions, also inside double quotes', () => {
+    expect('deny', ['echo "$(git push --force)"', 'OUT="`git push --force`"', 'git push origin $(git rev-parse HEAD):main', 'git push origin "$(git rev-parse HEAD):develop"', 'git push origin "$(git log -1 --format=%h:%s):main"', 'echo "a $(echo "b $(git push --force)") c"']);
+    expect('allow', [
+      'git commit -m "costs $(echo 5) (five)"', 'git commit -m "says \\`git push --force\\` in it"', "git commit -m '$(git push --force)'", 'echo $((1 + 2)) && git push origin feature/x',
+      `git commit -m "$(cat <<'EOF'\nit's (a) \`git push --force\` note)\nEOF\n)" && git push origin feature/x`,
+    ]);
+  });
+
+  test('a cd inside a subshell, a pipe or a background job ends with it', () => {
+    expect('deny', [`(cd '${outside}' && git status); git push --force`, `cd '${outside}' | cat; git push --force`, `cd '${outside}' & git push --force`, `echo "$(cd '${outside}')"; git reset --hard`]);
+    expect('allow', [`(cd '${outside}' && git push --force)`, `echo "$(cd '${outside}' && git push --force)"`]);
+  });
+
   test('ignores git words inside quoted text, comments and heredocs', () => {
     expect('allow', [
       'echo "git push --force"', 'git commit -m "do not git push --force"', 'grep -rn "reset --hard" src', 'echo hi # git push --force',
@@ -163,7 +188,6 @@ describe('PowerShell', () => {
       'git.exe push -f', '& git push --force', 'git status; git push --force', 'git status && git push --force',
       'git stash drop stash@{0}', '$out = git push --force 2>&1', '$null=git push --force', 'gh run rerun 123',
     ]);
-    expectPowerShell('ask', ['gh pr merge 12 --merge']);
     expectPowerShell('allow', ['git status', 'git push -u origin HEAD', 'git commit -m "[TEST] change"', 'git stash push -m "[TEST] wip"', 'gh pr list --author "@me" --state open']);
     onBranch('develop', () => expectPowerShell('deny', ['git commit -m "[TEST] change"', 'git push']));
   });
@@ -206,15 +230,20 @@ describe('PowerShell', () => {
   });
 });
 
+// Merging pull requests is in merge.test.mjs.
 describe('gh', () => {
-  test('asks before a merge, denies re-runs and repository changes', () => {
-    expect('ask', ['gh pr merge 12 --merge', 'gh api -X PUT repos/owner/name/pulls/12/merge', 'gh -R owner/name pr merge 12']);
+  test('denies re-runs and repository changes, and leaves the rest of gh alone', () => {
     expect('deny', ['gh run rerun 123', 'gh workflow run deploy.yml', 'gh repo delete owner/name --yes', 'gh repo edit --visibility public']);
     expect('allow', ['gh pr create --base develop --title x --body y', 'gh pr view 12 --json files', 'gh run watch 123 --exit-status']);
   });
+});
 
-  test('a deny later in the line wins over an ask', () => {
-    expect('deny', ['gh pr merge 12 --merge && git push --force']);
+describe('without a lock', () => {
+  test('every rule applies, since nothing says that this is a product', () => {
+    const bare = initRepo(tempDir());
+    for (const command of ['git push --force', 'git push origin main', 'git reset --hard', 'gh run rerun 123']) {
+      assert.equal(runHook(bare, 'Bash', { command }).permissionDecision, 'deny', command);
+    }
   });
 });
 
@@ -224,12 +253,6 @@ describe('GitHub MCP tools', () => {
     push_files: { ...repo, branch, files: [{ path: 'src/page.txt', content: 'v2\n' }], message: 'x' },
     create_or_update_file: { ...repo, branch, path: 'src/page.txt', content: 'v2\n', message: 'x' },
     delete_file: { ...repo, branch, path: 'src/page.txt', message: 'x' },
-  });
-
-  test('asks before a merge, whatever the server is called', () => {
-    for (const tool of ['mcp__github__merge_pull_request', 'mcp__plugin_engineering_github__merge_pull_request']) {
-      assert.equal(decision(tool, { ...repo, pullNumber: 12, merge_method: 'merge' }), 'ask', tool);
-    }
   });
 
   test('denies writing to main or develop, or to no named branch, and allows a feature branch', () => {
@@ -252,7 +275,7 @@ describe('protected files', () => {
     expect('deny', [
       'echo x > .agent-playbook.lock', 'echo x >> AGENTS.md', 'cat x > .github/workflows/new.yml', 'echo x &> .claude/settings.json',
       'sed -i "" "s/a/b/" .claude/skills/status/SKILL.md', 'sed -i.bak s/a/b/ CLAUDE.md', 'perl -pi -e "s/a/b/" AGENTS.md',
-      'rm -rf .claude', 'rm -rf .claude/skills', 'rm .claude/skills/*/SKILL.md', 'rm -rf .github', 'rm -rf .', 'rm -rf ./.claude/hooks',
+      'rm -rf .claude', 'rm -rf .claude/skills', 'rm .claude/skills/*/SKILL.md', "rm -rf '[z-a]' .claude", 'rm -rf .github', 'rm -rf .', 'rm -rf ./.claude/hooks',
       'mv .claude/settings.json /tmp/x', 'cp /tmp/x .github/workflows/deploy.yml', 'tee .claude/hooks/agent-playbook-guard.mjs < /dev/null',
       'git rm .claude/skills/status/SKILL.md', 'git mv AGENTS.md README.md',
       'node -e "require(\'fs\').writeFileSync(\'.agent-playbook.lock\', \'\')"', 'python3 -c "open(\'.claude/settings.json\', \'w\')"',
@@ -314,42 +337,13 @@ describe('the agent-playbook block', () => {
   });
 });
 
-// A stand-in for gh that answers where a pull request goes: 12 into develop, 13 into main, any other number
-// fails, as gh does for a pull request it cannot find. With no pull request named, it answers for the current
-// branch's, which goes into develop. It writes each call's arguments to GH_CALLS.
-const FAKE_GH = `#!${process.execPath}
-const fs = require('node:fs');
-const args = process.argv.slice(2);
-fs.appendFileSync(process.env.GH_CALLS, JSON.stringify(args) + '\\n');
-const view = args[0] === 'pr' && args[1] === 'view';
-const target = view ? (args.includes('--') ? args[args.length - 1] : 'current') : (args.find((a) => /pulls\\/\\d+$/.test(a)) ?? '');
-const number = target === 'current' ? 12 : Number((target.match(/(\\d+)$/) ?? [])[1]);
-const base = { 12: 'develop', 13: 'main' }[number];
-if (!base) process.exit(1);
-console.log(base);
-`;
-
 describe('the product profile', () => {
   let product;
-  let env;
-  let calls;
   before(() => {
-    product = initRepo(tempDir());
-    write(product, 'src/page.txt', 'v1\n');
-    install(product, 'product');
-    git(product, 'add', '-A');
-    git(product, 'commit', '-q', '-m', '[TEST] baseline');
-    git(product, 'branch', 'develop');
-    git(product, 'switch', '-q', '-c', 'feature/x');
-
-    const bin = tempDir();
-    write(bin, 'gh', FAKE_GH);
-    chmodSync(path.join(bin, 'gh'), 0o755);
-    calls = path.join(tempDir(), 'calls.jsonl');
-    env = { PATH: `${bin}${path.delimiter}${process.env.PATH}`, GH_CALLS: calls };
+    product = productRepository();
   });
 
-  const run = (command, tool = 'Bash', options = { env }) => runHook(product, tool, { command }, options);
+  const run = (command, tool = 'Bash') => runHook(product, tool, { command });
   const expectProduct = (expected, commands, tool) => {
     for (const command of commands) assert.equal(run(command, tool).permissionDecision, expected, command);
   };
@@ -378,36 +372,8 @@ describe('the product profile', () => {
     }
   });
 
-  test('asks before a pull request is merged into main, since that deploys production', () => {
-    expectProduct('ask', ['gh pr merge 13 --merge', 'gh -R owner/name pr merge 13', 'gh api -X PUT repos/owner/name/pulls/13/merge', 'bash -c "gh pr merge 13"']);
-    expectProduct('ask', ['gh pr merge 13 --merge'], 'PowerShell');
-    expectProduct('ask', ['gh pr merge 12 && gh pr merge 13'], 'Bash');
-    expectProduct('deny', ['gh pr merge 12 --merge && git push --force'], 'Bash');
-  });
-
-  test('asks when GitHub cannot say where the pull request goes', () => {
-    expectProduct('ask', ['gh pr merge 14', 'gh api -X PUT repos/owner/name/pulls/14/merge']);
-    const noGh = { env: { PATH: tempDir(), GH_CALLS: calls } };
-    assert.equal(run('gh pr merge 12', 'Bash', noGh).permissionDecision, 'ask', 'gh not installed');
-  });
-
-  test('merges a pull request into develop without a question, since that only updates staging', { skip: process.platform === 'win32' && 'the stand-in for gh is a script, which Windows does not run without a shell' }, () => {
-    expectProduct('allow', [
-      'gh pr merge 12 --merge', 'gh pr merge --merge --match-head-commit abc123 --subject x 12', 'gh pr merge', 'bash -c "gh pr merge 12"',
-      'gh -R owner/name pr merge 12', 'gh pr merge https://github.com/owner/name/pull/12', 'gh api -X PUT repos/owner/name/pulls/12/merge',
-    ]);
-    expectProduct('allow', ['gh pr merge 12 --merge'], 'PowerShell');
-    const asked = read(path.dirname(calls), path.basename(calls)).trim().split('\n').map((line) => JSON.parse(line));
-    assert.ok(asked.some((args) => args.includes('--repo=owner/name') && args.at(-1) === '12'), 'passes the repository on to gh');
-    const merge = runHook(product, 'mcp__github__merge_pull_request', { owner: 'owner', repo: 'name', pullNumber: 12 }, { env });
-    assert.equal(merge.permissionDecision, 'allow');
-  });
-
-  test('asks before a GitHub MCP merge into main, and denies its writes to main or develop', () => {
-    const github = (name, input) => runHook(product, `mcp__github__${name}`, { owner: 'owner', repo: 'name', ...input }, { env });
-    assert.equal(github('merge_pull_request', { pullNumber: 13 }).permissionDecision, 'ask');
-    assert.equal(github('merge_pull_request', { pullNumber: 14 }).permissionDecision, 'ask');
-    assert.equal(github('merge_pull_request', { owner: 'owner/../x', pullNumber: 12 }).permissionDecision, 'ask', 'an owner that is not a name');
+  test('denies GitHub MCP writes to main or develop, naming the procedure that changes them', () => {
+    const github = (name, input) => runHook(product, `mcp__github__${name}`, { owner: 'owner', repo: 'name', ...input });
     for (const [branch, procedure] of [['develop', /ship-to-staging/], ['main', /release, hotfix/]]) {
       const result = github('push_files', { branch, files: [{ path: 'src/page.txt', content: 'v2\n' }], message: 'x' });
       assert.equal(result.permissionDecision, 'deny', branch);
@@ -426,6 +392,38 @@ describe('the product profile', () => {
     const edit = runHook(product, 'Edit', { file_path: path.join(product, '.github/workflows/deploy.yml'), old_string: 'a', new_string: 'b' });
     assert.equal(edit.permissionDecision, 'allow');
   });
+});
+
+describe('a product with its own branch names', () => {
+  let product;
+  before(() => {
+    product = productRepository({ 'staging-branch': 'staging', 'production-branch': 'release' }, ['release', 'staging']);
+  });
+
+  const run = (command) => runHook(product, 'Bash', { command });
+
+  test('protects the branches named at install, and no longer main and develop', () => {
+    for (const command of ['git push origin staging', 'git push origin HEAD:release', 'git push origin :staging', 'git push origin --delete release']) {
+      assert.equal(run(command).permissionDecision, 'deny', command);
+    }
+    for (const command of ['git push origin develop', 'git push origin main', 'git push origin feature/x']) assert.equal(run(command).permissionDecision, 'allow', command);
+    assert.match(run('git push --all').permissionDecisionReason, /also changes release and staging/);
+    for (const [branch, procedure] of [['staging', /ship-to-staging/], ['release', /release, hotfix/]]) {
+      git(product, 'switch', '-q', branch);
+      try {
+        const result = run('git push');
+        assert.equal(result.permissionDecision, 'deny', branch);
+        assert.match(result.permissionDecisionReason, procedure, branch);
+      } finally {
+        git(product, 'switch', '-q', 'feature/x');
+      }
+    }
+    const write = (branch) => runHook(product, 'mcp__github__create_or_update_file', { owner: 'owner', repo: 'name', branch, path: 'src/page.txt', content: 'v2\n', message: 'x' });
+    assert.equal(write('staging').permissionDecision, 'deny');
+    assert.match(write('release').permissionDecisionReason, /release, hotfix/);
+    assert.equal(write('develop').permissionDecision, 'allow');
+  });
+
 });
 
 describe('running', () => {

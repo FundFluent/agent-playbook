@@ -279,6 +279,143 @@ test('the product profile installs its procedures, blocks and the guard, and no 
   assert.deepEqual(check(dir).problems, []);
 });
 
+test('the product profile records its options in the lock and writes its procedures with the branch names', (t) => {
+  const dir = tempDir(t);
+  const plan = install(dir, 'product', { options: { 'staging-branch': 'staging', 'production-branch': 'release/live', 'prototype-repository': 'https://github.com/owner/prototype.git' } });
+  assert.deepEqual(plan.options, { 'staging-branch': 'staging', 'production-branch': 'release/live', 'prototype-repository': 'owner/prototype' });
+  assert.match(read(dir, '.agent-playbook.lock'), /^source .+\nstaging-branch staging\nproduction-branch release\/live\nprototype-repository owner\/prototype\nfile /m);
+
+  const ship = read(dir, '.claude/skills/ship-to-staging/SKILL.md');
+  assert.match(ship, /git merge origin\/staging\n/);
+  assert.match(ship, /gh pr create --base staging /);
+  assert.match(read(dir, '.claude/skills/release/SKILL.md'), /gh pr create --base release\/live --head staging /);
+  assert.match(read(dir, '.claude/skills/hotfix/SKILL.md'), /git switch -c hotfix\/<ticket>-<short-name> origin\/release\/live\n/);
+  assert.match(read(dir, 'AGENTS.md'), /a merge into `release\/live`, which releases to production/);
+  assert.match(read(dir, '.claude/skills/mirror-to-prototype/SKILL.md'), /the prototype's `develop`/, 'the prototype keeps its own branch names');
+  assert.deepEqual(check(dir).problems, []);
+});
+
+test('with no options the product profile uses develop and main, and says so in the lock', (t) => {
+  const dir = tempDir(t);
+  const plan = install(dir, 'product');
+  assert.deepEqual(plan.options, { 'staging-branch': 'develop', 'production-branch': 'main' });
+  assert.deepEqual(parseLock(read(dir, '.agent-playbook.lock')).options, plan.options);
+  assert.match(read(dir, '.claude/skills/ship-to-staging/SKILL.md'), /gh pr create --base develop /);
+  assert.match(read(dir, '.claude/skills/release/SKILL.md'), /gh pr create --base main --head develop /);
+});
+
+test('a later install keeps the options it is not given, and changes the ones it is', (t) => {
+  const dir = tempDir(t);
+  install(dir, 'product', { options: { 'staging-branch': 'staging', 'prototype-repository': 'owner/prototype' } });
+  const before = snapshot(dir);
+  assert.deepEqual(changes(install(dir, 'product')), [], 'the same options, so nothing to write');
+  assert.deepEqual(snapshot(dir), before);
+
+  const plan = install(dir, 'product', { options: { 'prototype-repository': 'owner/other' } });
+  assert.deepEqual(plan.options, { 'staging-branch': 'staging', 'production-branch': 'main', 'prototype-repository': 'owner/other' });
+  assert.deepEqual(changes(plan).map((action) => action.file), ['AGENTS.md', '.agent-playbook.lock'], 'the prototype is named in the rules, and in the lock for the guard');
+  assert.match(read(dir, 'AGENTS.md'), /in the prototype repository \(`owner\/other`\)/);
+
+  const renamed = install(dir, 'product', { options: { 'staging-branch': 'develop' } });
+  assert.deepEqual(renamed.conflicts, []);
+  assert.match(read(dir, '.claude/skills/ship-to-staging/SKILL.md'), /git merge origin\/develop\n/);
+  assert.equal(parseLock(read(dir, '.agent-playbook.lock')).options['prototype-repository'], 'owner/other');
+  assert.deepEqual(check(dir).problems, []);
+
+  assert.equal(install(dir, 'product', { options: { 'prototype-repository': 'none' } }).options['prototype-repository'], undefined);
+  assert.doesNotMatch(read(dir, '.agent-playbook.lock'), /prototype-repository/);
+  assert.match(read(dir, 'AGENTS.md'), /in the prototype repository \(none is on record/);
+  assert.deepEqual(check(dir).problems, []);
+});
+
+test('upgrades a product installed before options existed, with develop and main', (t) => {
+  const dir = tempDir(t);
+  install(dir, 'product');
+  const lock = read(dir, '.agent-playbook.lock');
+  write(dir, '.agent-playbook.lock', lock.replace(/^(staging|production)-branch .+\n/gm, ''));
+  assert.deepEqual(parseLock(read(dir, '.agent-playbook.lock')).options, {});
+  const plan = install(dir, 'product');
+  assert.deepEqual(changes(plan).map((action) => action.file), ['.agent-playbook.lock']);
+  assert.equal(read(dir, '.agent-playbook.lock'), lock);
+});
+
+test('the check reads the options from the lock, so changing one there shows as changed files', (t) => {
+  const dir = tempDir(t);
+  install(dir, 'product', { options: { 'staging-branch': 'staging', 'prototype-repository': 'owner/prototype' } });
+  const lock = read(dir, '.agent-playbook.lock');
+  write(dir, '.agent-playbook.lock', lock.replace('staging-branch staging', 'staging-branch develop'));
+  assert.ok(check(dir).problems.includes('.claude/skills/ship-to-staging/SKILL.md was changed.'));
+  write(dir, '.agent-playbook.lock', lock.replace('owner/prototype', 'owner/name'));
+  assert.ok(check(dir).problems.includes('AGENTS.md: the agent-playbook block was changed.'));
+});
+
+test('a prototype repository can be given as any address of it on github.com', (t) => {
+  const dir = tempDir(t);
+  for (const address of ['Owner/proto.type', 'github.com/Owner/proto.type', 'https://github.com/Owner/proto.type.git', 'https://github.com/Owner/proto.type/', 'git@github.com:Owner/proto.type.git', 'ssh://git@github.com/Owner/proto.type']) {
+    assert.equal(planInstall(dir, 'product', { options: { 'prototype-repository': address } }).options['prototype-repository'], 'Owner/proto.type', address);
+  }
+});
+
+test('refuses a lock that records one setting twice, and names a bad value as coming from the lock', (t) => {
+  const dir = tempDir(t);
+  install(dir, 'product');
+  const lock = read(dir, '.agent-playbook.lock');
+  write(dir, '.agent-playbook.lock', lock.replace('staging-branch develop\n', 'staging-branch develop\nstaging-branch staging\n'));
+  assert.throws(() => planInstall(dir, 'product'), /records staging-branch twice, as develop and as staging/);
+  write(dir, '.agent-playbook.lock', lock.replace('staging-branch develop', 'staging-branch origin/develop'));
+  assert.throws(() => planInstall(dir, 'product'), /^Error: staging-branch in \.agent-playbook\.lock takes a branch name/);
+});
+
+test('refuses options that are not branch names or a repository, and options the profile does not take', (t) => {
+  const dir = tempDir(t);
+  const bad = [
+    [{ 'staging-branch': 'main' }, /cannot both be main/],
+    [{ 'staging-branch': 'same', 'production-branch': 'same' }, /cannot both be same/],
+    [{ 'staging-branch': 'has space' }, /takes a branch name/],
+    [{ 'production-branch': '../main' }, /takes a branch name/],
+    [{ 'staging-branch': 'dev..x' }, /takes a branch name/],
+    [{ 'staging-branch': 'dev/' }, /takes a branch name/],
+    [{ 'staging-branch': 'origin/staging' }, /as GitHub shows it/],
+    [{ 'staging-branch': 'refs/heads/staging' }, /as GitHub shows it/],
+    [{ 'production-branch': 'HEAD' }, /takes a branch name/],
+    [{ 'production-branch': 'a/.b' }, /takes a branch name/],
+    [{ 'production-branch': 'a/b.lock/c' }, /takes a branch name/],
+    [{ 'production-branch': '$(rm -rf .)' }, /takes a branch name/],
+    [{ 'prototype-repository': 'prototype' }, /takes owner\/name/],
+    [{ 'prototype-repository': 'owner/..' }, /takes owner\/name/],
+    [{ 'prototype-repository': 'https://ghe.example.com/owner/prototype' }, /takes owner\/name/],
+    [{ 'prototype-repository': '../prototype' }, /takes owner\/name/],
+    [{ 'prototype-repository': 'owner/name/extra' }, /takes owner\/name/],
+    [{ 'prototype-repository': 'owner name/x' }, /takes owner\/name/],
+  ];
+  for (const [options, message] of bad) assert.throws(() => planInstall(dir, 'product', { options }), message, JSON.stringify(options));
+  assert.throws(() => planInstall(dir, 'prototype', { options: { 'staging-branch': 'staging' } }), /--staging-branch does not apply to the prototype profile/);
+  assert.deepEqual(snapshot(dir), {});
+});
+
+test('the prototype profile takes no options, records none, and always names develop and main', (t) => {
+  const dir = tempDir(t);
+  const plan = install(dir);
+  assert.deepEqual(plan.options, {});
+  assert.doesNotMatch(read(dir, '.agent-playbook.lock'), /^(staging-branch|production-branch|prototype-repository) /m);
+  assert.match(read(dir, '.claude/skills/open-pr/SKILL.md'), /gh pr create --base develop /);
+});
+
+test('nothing an install writes still holds a {{placeholder}}', (t) => {
+  for (const profile of ['prototype', 'product']) {
+    const dir = tempDir(t);
+    install(dir, profile);
+    for (const [file, content] of Object.entries(snapshot(dir))) assert.doesNotMatch(content, /\{\{\w+\}\}/, `${profile}: ${file}`);
+  }
+});
+
+test('the lock keeps its options through a parse and a format', () => {
+  const text = formatLock({ version: '9.9.9', profile: 'product', source: 'x', options: { 'prototype-repository': 'o/p', 'staging-branch': 'staging' }, files: new Map([['a.md', 'h1']]), blocks: new Map() });
+  assert.equal(text, '# Written by agent-playbook. Do not edit: the installer and the playbook check read it.\nversion 9.9.9\nprofile product\nsource x\nstaging-branch staging\nprototype-repository o/p\nfile h1 a.md\n');
+  assert.equal(formatLock(parseLock(text)), text);
+  assert.throws(() => parseLock('branch develop\n'), /unrecognised line/);
+});
+
 test('check reports a missing lock, a lock from another version and an unregistered guard', (t) => {
   const dir = tempDir(t);
   assert.match(check(dir).problems[0], /\.agent-playbook\.lock is missing/);
@@ -286,6 +423,8 @@ test('check reports a missing lock, a lock from another version and an unregiste
   const lockText = read(dir, '.agent-playbook.lock');
   write(dir, '.agent-playbook.lock', lockText.replace(`version ${VERSION}`, 'version 0.0.1'));
   assert.match(check(dir).problems[0], /records version 0\.0\.1/);
+  write(dir, '.agent-playbook.lock', `${lockText.replace(`version ${VERSION}`, 'version 99.0.0')}a-setting-of-tomorrow x\n`);
+  assert.match(check(dir).problems[0], /records version 99\.0\.0/, 'says so although a later version writes lines this one does not know');
   write(dir, '.agent-playbook.lock', lockText);
   write(dir, '.claude/settings.json', '{}\n');
   assert.ok(check(dir).problems.some((problem) => problem.includes('does not register the agent-playbook guard')));

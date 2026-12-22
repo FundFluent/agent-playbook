@@ -1,6 +1,6 @@
 ---
 name: pick-up-ticket
-description: 'Review a ticket from the project board and start it in the product repository: read the spec and the linked prototype pull request, raise questions, start a branch from the latest develop and move the ticket to Doing. Use when the user picks up or starts a ticket, asks what to work on next, or says "接票", "開始做這張", "下一張做什麼", "pick up the ticket", "start the ticket".'
+description: 'Review a ticket from the project board and start it in the product repository: read the spec and the linked prototype pull request, raise questions, start a branch from the latest {{staging}} and move the ticket to Doing. Use when the user picks up or starts a ticket, asks what to work on next, or says "接票", "開始做這張", "下一張做什麼", "pick up the ticket", "start the ticket".'
 ---
 
 # Pick up a ticket
@@ -11,10 +11,10 @@ description: 'Review a ticket from the project board and start it in the product
    gh pr view <link to the prototype pull request> --json state,mergedAt,title
    ```
    Draft questions for anything missing or unclear, show them to the user, and post them on the ticket only with the user's go-ahead. The user agrees priority and timing with the client; never promise a date.
-3. When the user wants to start, get the latest `develop`. If there are uncommitted changes, ask the user whether to commit them where they belong or set them aside with `git stash push -m "<what>"`.
+3. When the user wants to start, get the latest `{{staging}}`. If there are uncommitted changes, ask the user whether to commit them where they belong or set them aside with `git stash push -m "<what>"`.
    ```bash
-   git switch develop
-   git pull --ff-only origin develop
+   git switch {{staging}}
+   git pull --ff-only origin {{staging}}
    ```
 4. Start a branch named after the ticket. If the first command prints anything, the name is taken: pick another.
    ```bash

@@ -14,8 +14,8 @@ It installs:
 
 - **Procedures**, as Claude Code skills under `.claude/skills/`: numbered steps for each part of the workflow. In the prototype: setting up a computer, starting work, previewing, opening a pull request, publishing and handing over to engineering. In the product: picking up a ticket, porting the design, taking it to staging, releasing and fixing urgent problems.
 - **A rules block** in `AGENTS.md` and `CLAUDE.md`, between `<!-- agent-playbook:begin -->` and `<!-- agent-playbook:end -->`. Codex, Cursor and other agents read `AGENTS.md`; Claude Code reads it through an `@AGENTS.md` import in `CLAUDE.md`.
-- **A guard**: a Claude Code hook. In the prototype it blocks force-pushes, pushes and commits to `main` or `develop`, commands that discard uncommitted work, and edits to workflow and playbook files. In the product it blocks force-pushes and pushes to `main` or `develop`. It asks before a pull request is merged (in the product, only when the pull request goes into a branch other than `develop`), and it applies the same rules to the tools of a GitHub MCP server that merge a pull request or write to a branch.
-- **`.agent-playbook.lock`**, which records the version and a hash of every installed file and block. Upgrades use it so they never overwrite a local edit by surprise, and the check uses it to spot changes.
+- **A guard**: a Claude Code hook. In the prototype it blocks force-pushes, pushes and commits to `main` or `develop`, commands that discard uncommitted work, and edits to workflow and playbook files. In the product it blocks force-pushes and pushes to the production or the staging branch, and it asks before a pull request is merged into production: a release is the one merge that needs the user's word. It applies the same rules to the tools of a GitHub MCP server that merge a pull request or write to a branch.
+- **`.agent-playbook.lock`**, which records the version, the options chosen at install and a hash of every installed file and block. Upgrades use it so they never overwrite a local edit by surprise, and the check uses it to spot changes.
 
 ## Profiles
 
@@ -29,7 +29,7 @@ It installs:
 Run it from the root of the repository. It needs Node 18 or later and has no dependencies.
 
 ```bash
-npx --yes github:FundFluent/agent-playbook#v1.5.0 install prototype
+npx --yes github:FundFluent/agent-playbook#v1.6.0 install prototype
 ```
 
 From a clone of this repository:
@@ -42,6 +42,20 @@ node /path/to/agent-playbook/bin/agent-playbook.mjs install prototype
 - `--force` overwrites installed files and blocks that were edited locally.
 
 Install refuses, and changes nothing, when it would overwrite something it did not install or something edited since. It lists each conflict and how to resolve it. A file the project already has under the same name as a procedure is never overwritten, not even with `--force`.
+
+### Options of the product profile
+
+| Option | What it names | When not given |
+|---|---|---|
+| `--staging-branch <name>` | the branch that deploys staging | `develop` |
+| `--production-branch <name>` | the branch that deploys production | `main` |
+| `--prototype-repository <owner/name>` | the prototype this product is designed in | none |
+
+```bash
+npx --yes github:FundFluent/agent-playbook#v1.6.0 install product --staging-branch staging --prototype-repository owner/prototype
+```
+
+The procedures and the rules block are written with these names, and the guard protects the two branches. Pull requests in the prototype repository can then be merged from the product without a question. The lock records all three, so a later install keeps them unless it is given new ones; `--prototype-repository none` takes the prototype off the record. A prototype takes no options: it always works on `develop` and `main`.
 
 ### What install touches
 
@@ -64,15 +78,17 @@ A `CLAUDE.md` that is a symbolic link is left alone, with a warning.
 
 ## Upgrade
 
-Run install again with the new version tag. Files and blocks unchanged since the last install are updated; ones edited locally are reported as conflicts. Procedures dropped from the profile are removed if they were not edited.
+Run install again with the new version tag. Files and blocks unchanged since the last install are updated; ones edited locally are reported as conflicts. Procedures dropped from the profile are removed if they were not edited. The options of the product profile carry over.
 
 ## Check
 
 ```bash
-npx --yes github:FundFluent/agent-playbook#v1.5.0 check
+npx --yes github:FundFluent/agent-playbook#v1.6.0 check
 ```
 
-It compares every installed file and block with the version recorded in `.agent-playbook.lock`, and checks that the guard is still registered. It exits with 1 when something was changed or is missing. The comparison is against the playbook itself, so editing the lock does not hide an edited file. Run it from the version the lock names.
+It compares every installed file and block with the version recorded in `.agent-playbook.lock`, and checks that the guard is still registered. It exits with 1 when something was changed or is missing. The comparison is against the playbook itself, written with the options in the lock, so editing a hash in the lock does not hide an edited file. Run it from the version the lock names.
+
+When a later release exists, the check says so and prints the command that upgrades; in GitHub Actions that shows as a notice on the run. The notice never changes the result, and when GitHub cannot be reached there is none.
 
 ## The guard
 
@@ -90,11 +106,22 @@ In the prototype it denies:
 - changes to `.github/workflows/`, `.agent-playbook.lock`, `.claude/settings.json` and every installed file, through the edit tools or through shell commands such as `>`, `sed -i`, `rm` or `mv`, and in PowerShell `Remove-Item`, `Set-Content`, `Out-File` and their aliases;
 - edits that change the agent-playbook block in `AGENTS.md` or `CLAUDE.md`.
 
-It asks for confirmation before `gh pr merge` and before the GitHub MCP tool `merge_pull_request`. Each denial tells the agent what to do instead, for example `git stash push -m "<what>"` rather than discarding changes.
+Each denial tells the agent what to do instead, for example `git stash push -m "<what>"` rather than discarding changes.
 
-In the product, engineers edit workflows, discard work and delete their own branches as part of the job, so the guard checks pushes and merges only. It denies `--force`, `--force-with-lease`, a `+refspec`, `--mirror`, `--all` and `--prune`, pushes to `main` or `develop`, deleting either of them included, and a bare `git push` while on one of them. The denial names the procedure that changes the branch: ship-to-staging for `develop`, release or hotfix for `main`. It also asks for confirmation before `gh pr merge`, a `gh api` merge and the GitHub MCP tool `merge_pull_request`, because merging into `main` releases the product. A pull request into `develop` merges without a question, since that only updates staging, where the team tests before a release: the guard asks GitHub through `gh` which branch the pull request goes into, and asks the user whenever `gh` cannot tell (not installed, not signed in, offline). It denies the GitHub MCP tools `push_files`, `create_or_update_file` and `delete_file` on `main` or `develop`, or with no branch named.
+The prototype's own pull requests merge without a question, into `develop` and into `main` alike: the prototype holds invented data, and the publish procedure shows the user what goes live. A pull request in another repository could be the product's, so the guard asks for confirmation before it is merged.
 
-The git rules apply to this repository and its worktrees only. On macOS and Windows, which ignore case in file names, `.CLAUDE` counts as `.claude`. If the guard itself fails, it allows the call and shows the error.
+In the product, engineers edit workflows, discard work and delete their own branches as part of the job, so the guard checks pushes and merges only. It denies `--force`, `--force-with-lease`, a `+refspec`, `--mirror`, `--all` and `--prune`, pushes to the production or the staging branch, deleting either of them included, and a bare `git push` while on one of them. The denial names the procedure that changes the branch: ship-to-staging for staging, release or hotfix for production. It denies the GitHub MCP tools `push_files`, `create_or_update_file` and `delete_file` on those two branches, or with no branch named.
+
+One merge in the product needs the user's word: a release into the production branch. The guard asks for confirmation before a merge, and lets through the two kinds that cannot be a release:
+
+- a pull request into the staging branch, which only updates staging, where the team tests first. The guard asks GitHub through `gh` which branch the pull request goes into. In a repository that is neither the product nor its prototype, that branch is `develop`;
+- a pull request in the prototype repository named with `--prototype-repository`, whatever branch it goes into.
+
+It asks before every other merge, before one with `--admin`, and whenever `gh` cannot say where the pull request goes (not installed, not signed in, offline). With no lock to say which profile a repository has, it asks before every merge.
+
+These rules cover `gh pr merge`, a `gh api` call that merges, and the GitHub MCP tool `merge_pull_request`. The guard reads the pull request and its repository from the command, following `cd`, `GH_REPO` and the remote `gh` would pick. When a command leaves that open, as `gh pr merge "$PR"` does, or a `cd` that may not have run, it denies the command and tells the agent to write the pull request's web address out. So nobody is asked about a merge into staging because of how it was written, and no release gets through that way. Repositories count as the product or its prototype only on github.com.
+
+The git rules apply to this repository and its worktrees only. On macOS and Windows, which ignore case in file names, `.CLAUDE` counts as `.claude`. If the guard itself fails, it allows the call and shows the error, except for a merge, which it then asks about.
 
 An engineer who needs one of the blocked commands can start Claude Code with the guard off:
 
@@ -136,8 +163,10 @@ Two templates in [`profiles/prototype/github/`](profiles/prototype/github/), add
 
 These measures stop accidents. They do not stop someone with write access who sets out to get around them.
 
-- The guard reads command text. Variables, aliases it does not know, scripts and other spellings can get through, in Bash and in PowerShell.
+- The guard reads command text. Aliases, functions, scripts and commands fed to a shell (`bash script.sh`, `bash <<EOF`) can get through, in Bash and in PowerShell, and so can commands that a variable holds.
 - Of the MCP tools, the guard checks only the four GitHub tools named above. Other servers, and GitHub tools with other names, get through, and a file changed on GitHub through these tools is not checked against the protected files.
+- The question before a release reaches only sessions opened in the product repository. A session opened in a folder without the playbook has no guard, whatever repository its commands act on.
+- Merging into staging and merging the prototype's pull requests are not asked about, so what stops a merge the user did not want there is the rules block and the procedures. A project that wants a go-ahead before every merge into staging says so in its project details.
 - `AGENTS.md` is a request; an agent can ignore it.
 - The workflows check real commits, but a pull request can change a workflow, and a direct push can change the deploy workflow itself.
 - A direct push of exactly the head of an open pull request into `main` passes the deploy guard, because GitHub then marks that pull request as merged.

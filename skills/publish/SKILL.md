@@ -25,16 +25,19 @@ description: Publish the prototype site by opening and merging a pull request fr
    ```bash
    gh pr create --base main --head develop --title "publish: <what changed> (<date>)" --body-file <path to the file>
    ```
-5. Show the user the commit list with authors, and ask them to confirm that every item should go live:
+5. Show the user what will go live: one line per commit, with the GitHub name of its author, the author's name and the message. The second command prints the user's own GitHub name.
    ```bash
-   gh pr view <number> --json commits --jq '.commits[] | [.oid[0:7], .authors[0].name, .messageHeadline] | @tsv'
+   gh pr view <number> --json commits --jq '.commits[] | [.oid[0:7], .authors[0].login, .authors[0].name, .messageHeadline] | @tsv'
+   gh api user --jq .login
    ```
-   If anything looks unfamiliar, stop and ask the contact in the project details.
-6. Once the user confirms, merge with a merge commit:
+   - Every commit is the user's own: tell them the list and go on to step 6. They asked for this publish, so there is nothing more to confirm.
+   - A commit is someone else's, or has no GitHub name beside it: name those commits, ask the user to confirm that they should go live too, and wait for the answer. GitHub lists 100 commits at most, so with 100 on the list there may be more: ask then as well.
+
+   If anything looks unfamiliar to the user, stop and ask the contact in the project details.
+6. Merge with a merge commit:
    ```bash
    gh pr merge <number> --merge
    ```
-   Claude Code asks the user to approve this command. That approval is the final confirmation.
 7. Find the deploy run for the merge (the workflow name is in the project details). It can take a minute to appear; its commit must match `gh pr view <number> --json mergeCommit`.
    ```bash
    gh run list --branch main --workflow "<deploy workflow>" --limit 3
